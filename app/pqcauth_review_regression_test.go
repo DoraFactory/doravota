@@ -49,7 +49,7 @@ func reviewProof(t *testing.T, c *pqcChain, s pqcclient.PQCSigner, id uint64, ro
 	t.Helper()
 	pub, err := s.PublicKey(context.Background())
 	require.NoError(t, err)
-	doc, err := pqctypes.MarshalKeyProofDocV1(pqctypes.KeyProofDocV1{FormatVersion: 1, NetworkId: c.app.PQCAuthKeeper.GetParams(c.app.NewContext(true)).NetworkId, ChainId: "policy-test", Owner: sdk.AccAddress(c.key.PubKey().Address()).String(), ProposedKeyId: id, Algorithm: pqctypes.Algorithm_ALGORITHM_ML_DSA_65, PublicKey: pub, Role: role, Purpose: purpose, CurrentPolicyVersion: version})
+	doc, err := pqctypes.MarshalKeyProofDocV1(pqctypes.KeyProofDocV1{FormatVersion: 1, NetworkId: c.app.PQCAuthKeeper.GetParams(c.app.NewContext(true)).NetworkId, ChainId: "policy-test", Owner: sdk.AccAddress(c.key.PubKey().Address()).String(), ProposedKeyId: id, Algorithm: s.Algorithm(), PublicKey: pub, Role: role, Purpose: purpose, CurrentPolicyVersion: version})
 	require.NoError(t, err)
 	sig, err := s.Sign(context.Background(), doc, []byte(domain))
 	require.NoError(t, err)

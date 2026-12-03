@@ -740,6 +740,9 @@ func (app *App) PreBlocker(ctx sdk.Context, _ *abci.RequestFinalizeBlock) (*sdk.
 	if err := app.checkPQCValidationHeight(ctx, ctx.BlockHeight()); err != nil {
 		return nil, err
 	}
+	if err := app.checkPQCSLHHeight(ctx, ctx.BlockHeight()); err != nil {
+		return nil, err
+	}
 	result, err := app.mm.PreBlock(ctx)
 	if err != nil {
 		return nil, err
@@ -761,6 +764,9 @@ func (app *App) PreBlocker(ctx sdk.Context, _ *abci.RequestFinalizeBlock) (*sdk.
 	}
 	if !app.pqcValidationActive(ctx) {
 		return nil, fmt.Errorf("%s activation marker missing after pre-block", PQCValidationUpgradeName)
+	}
+	if !ctx.KVStore(app.keys[upgradetypes.StoreKey]).Has([]byte(pqcSLHMarker)) {
+		return nil, fmt.Errorf("%s activation marker missing after pre-block", PQCSLHUpgradeName)
 	}
 	return result, nil
 }
@@ -803,6 +809,9 @@ func (app *App) InitChainer(ctx sdk.Context, req *abci.RequestInitChain) (*abci.
 	if err := app.markPQCValidationActive(ctx); err != nil {
 		return nil, err
 	}
+	// Fresh genesis runs this binary's rules. Imported ML-only state keeps
+	// SLH disabled until a coordinated upgrade installs the gas floor.
+	ctx.KVStore(app.keys[upgradetypes.StoreKey]).Set([]byte(pqcSLHMarker), []byte{1})
 	return response, nil
 }
 

@@ -163,3 +163,30 @@ func TestPQCValidationRequiresInitializedParams(t *testing.T) {
 	require.Error(t, a.UpgradeKeeper.ApplyUpgrade(ctx, plan))
 	require.False(t, upgrades.Has(marker))
 }
+
+func TestPQCSLHUpgradeRequiresScheduledHeightAndCalibratedFloor(t *testing.T) {
+	a := newPQCChain(t).app
+	ctx := a.NewNextBlockContext(tmproto.Header{ChainID: "policy-test", Height: 20}).WithHeaderInfo(header.Info{Height: 20})
+	ctx.KVStore(a.GetKey(upgradetypes.StoreKey)).Delete([]byte("vota/pqcauth/validation/slh-dsa-sha2-128s"))
+	before := a.PQCAuthKeeper.GetParams(ctx)
+	require.Zero(t, before.SlhVerificationGasFloor)
+	_, err := a.PreBlocker(ctx, nil)
+	require.ErrorContains(t, err, app.PQCSLHUpgradeName)
+	plan := upgradetypes.Plan{Name: app.PQCSLHUpgradeName, Height: 21}
+	require.NoError(t, a.UpgradeKeeper.ScheduleUpgrade(ctx, plan))
+	_, err = a.PreBlocker(ctx, nil)
+	require.ErrorContains(t, err, app.PQCSLHUpgradeName)
+	ctx = ctx.WithBlockHeight(plan.Height).WithHeaderInfo(header.Info{Height: plan.Height})
+	_, err = a.PreBlocker(ctx, nil)
+	if pqctypes.MinimumSLHVerificationGas == 0 {
+		require.ErrorContains(t, err, "calibrated")
+		require.Equal(t, before, a.PQCAuthKeeper.GetParams(ctx))
+		return
+	}
+	require.NoError(t, err)
+	before.SlhVerificationGasFloor = pqctypes.MinimumSLHVerificationGas
+	require.Equal(t, before, a.PQCAuthKeeper.GetParams(ctx))
+	done, err := a.UpgradeKeeper.GetDoneHeight(ctx, plan.Name)
+	require.NoError(t, err)
+	require.Equal(t, plan.Height, done)
+}

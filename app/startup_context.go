@@ -75,6 +75,9 @@ func (app *App) LoadLatestVersion() error {
 		if err := app.checkPQCValidationHeight(ctx, h+1); err != nil {
 			return err
 		}
+		if err := app.checkPQCSLHHeight(ctx, h+1); err != nil {
+			return err
+		}
 	}
 	return app.loadStartupCheckContext()
 }

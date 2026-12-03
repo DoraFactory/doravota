@@ -288,8 +288,12 @@ func (d VerifyPQCDecorator) validateLifecycleProofs(
 			if err != nil {
 				return err
 			}
+			price, err := params.VerificationGasFor(recoveryKey.Algorithm)
+			if err != nil {
+				return err
+			}
 			ctx.GasMeter().ConsumeGas(
-				params.EffectiveVerificationGas(),
+				price,
 				lifecycleProofGasDescriptor(simulate, "recovery signature"),
 			)
 			if !simulate && !ctx.IsReCheckTx() {
@@ -455,11 +459,12 @@ func verifyLifecycleKeyProof(
 			signatureContext,
 		)
 	}
-	if !params.IsAlgorithmAllowed(algorithm) {
-		return errorsmod.Wrapf(types.ErrUnsupportedAlgorithm, "%d", algorithm)
+	price, err := params.VerificationGasFor(algorithm)
+	if err != nil {
+		return err
 	}
 	ctx.GasMeter().ConsumeGas(
-		params.EffectiveVerificationGas(),
+		price,
 		lifecycleProofGasDescriptor(true, "key proof"),
 	)
 	return nil

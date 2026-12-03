@@ -31,19 +31,12 @@ func GetQueryCmd() *cobra.Command {
 }
 
 func estimateVerificationGasCommand() *cobra.Command {
+	var signatures, proofs, slhSignatures, slhProofs uint64
 	command := &cobra.Command{
 		Use:   "estimate-verification-gas",
 		Short: "Estimate the deterministic pqcauth cryptographic gas component",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
-			signatures, err := command.Flags().GetUint64("signatures")
-			if err != nil {
-				return err
-			}
-			proofs, err := command.Flags().GetUint64("proofs")
-			if err != nil {
-				return err
-			}
 			clientCtx, err := client.GetClientQueryContext(command)
 			if err != nil {
 				return err
@@ -55,10 +48,12 @@ func estimateVerificationGasCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			estimate, err := types.EstimateVerificationGas(
+			estimate, err := types.EstimateMixedVerificationGas(
 				response.Params,
 				signatures,
 				proofs,
+				slhSignatures,
+				slhProofs,
 			)
 			if err != nil {
 				return err
@@ -70,8 +65,10 @@ func estimateVerificationGasCommand() *cobra.Command {
 			return clientCtx.PrintBytes(encoded)
 		},
 	}
-	command.Flags().Uint64("signatures", 0, "number of pqcauth transaction signature verifications")
-	command.Flags().Uint64("proofs", 0, "number of pqcauth lifecycle proof verifications")
+	command.Flags().Uint64Var(&slhSignatures, "slh-signatures", 0, "number of SLH-DSA-SHA2-128s transaction signatures")
+	command.Flags().Uint64Var(&slhProofs, "slh-proofs", 0, "number of SLH-DSA-SHA2-128s lifecycle proofs or recovery signatures")
+	command.Flags().Uint64Var(&signatures, "signatures", 0, "number of ML-DSA-65 transaction signature verifications")
+	command.Flags().Uint64Var(&proofs, "proofs", 0, "number of ML-DSA-65 lifecycle proof verifications")
 	flags.AddQueryFlagsToCmd(command)
 	return command
 }

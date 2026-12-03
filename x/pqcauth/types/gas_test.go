@@ -36,3 +36,34 @@ func TestEstimateVerificationGasRejectsOverflow(t *testing.T) {
 	_, err = EstimateVerificationGas(params, count, count)
 	require.ErrorIs(t, err, ErrInvalidParams)
 }
+
+func TestSLHActivationAndMixedVerificationPrices(t *testing.T) {
+	const floor = uint64(25_000) // illustrative fixture price
+	legacy := DefaultParams()
+	_, err := EstimateMixedVerificationGas(legacy, 1, 1, 1, 1)
+	require.ErrorIs(t, err, ErrUnsupportedAlgorithm)
+	_, err = legacy.WithSLHVerificationGasFloor(0, -1)
+	require.ErrorIs(t, err, ErrInvalidParams)
+	_, err = legacy.WithSLHVerificationGasFloor(floor, int64(3*floor))
+	require.ErrorIs(t, err, ErrInvalidParams)
+	p, err := legacy.WithSLHVerificationGasFloor(floor, int64(3*floor+1))
+	require.NoError(t, err)
+	estimate, err := EstimateMixedVerificationGas(p, 1, 2, 2, 1)
+	require.NoError(t, err)
+	require.Equal(t, DefaultVerificationGas+2*floor, estimate.SignatureGas)
+	require.Equal(t, 2*DefaultVerificationGas+floor, estimate.ProofGas)
+	_, err = EstimateMixedVerificationGas(p, 0, 0, math.MaxUint64, 0)
+	require.ErrorIs(t, err, ErrInvalidParams)
+	p.VerificationGas = 2 * floor
+	price, err := p.VerificationGasFor(Algorithm_ALGORITHM_SLH_DSA_SHA2_128S)
+	require.NoError(t, err)
+	require.Equal(t, p.VerificationGas, price)
+	pending := legacy.AsScheduled()
+	pending.VerificationGas = 2 * floor
+	legacy.Pending, legacy.PendingActivationHeight = &pending, 100
+	_, err = legacy.WithSLHVerificationGasFloor(floor, int64(3*floor+1))
+	require.ErrorIs(t, err, ErrInvalidParams)
+	p, err = legacy.WithSLHVerificationGasFloor(floor, -1)
+	require.NoError(t, err)
+	require.Equal(t, legacy.Pending, p.Pending)
+}

@@ -628,6 +628,24 @@ func TestSimulationWithoutExtensionConsumesRequiredSignatureGas(t *testing.T) {
 		},
 	)
 	require.ErrorIs(t, err, types.ErrPQCRequired)
+
+	t.Run("missing SLH authorization is priced from state", func(t *testing.T) {
+		owner := accountKeeper.account.GetAddress()
+		key, _, found := moduleKeeper.GetActiveSigningKey(ctx, owner)
+		require.True(t, found)
+		key.PublicKey, _, err = pqccrypto.GenerateKey(pqccrypto.AlgorithmSLHDSASHA2128s, nil)
+		require.NoError(t, err)
+		key.Algorithm = types.Algorithm_ALGORITHM_SLH_DSA_SHA2_128S
+		params := moduleKeeper.GetParams(ctx)
+		params.SlhVerificationGasFloor = 25_000
+		require.NoError(t, moduleKeeper.SetParams(ctx, params))
+		require.NoError(t, moduleKeeper.SetKey(ctx, owner, key))
+		meter := newRecordingGasMeter()
+		_, err := NewVerifyPQCDecorator(moduleKeeper, accountKeeper).AnteHandle(ctx.WithGasMeter(meter), builder.GetTx(), true, func(nextCtx sdk.Context, _ sdk.Tx, _ bool) (sdk.Context, error) { return nextCtx, nil })
+		require.NoError(t, err)
+		const descriptor = "simulated pqcauth signature verification"
+		require.Equal(t, []gasCharge{{amount: params.SlhVerificationGasFloor, descriptor: descriptor}}, meter.chargesFor(descriptor))
+	})
 }
 
 func TestSimulationSkipsPQCSignatureCryptoButDeliveryRejectsPlaceholder(t *testing.T) {
@@ -785,6 +803,8 @@ func TestRecoverySimulationChargesProofsWithoutSubstitutedTransactionSignature(t
 	t.Run("registered recovery key determines exact signature length", func(t *testing.T) {
 		short := *message
 		short.RecoverySignature = make([]byte, signatureSize-1)
+		require.ErrorIs(t, short.ValidateBasic(), types.ErrInvalidKeyProof)
+		short.RecoverySignature = make([]byte, pqccrypto.MaxSignatureSize) // Valid SLH size, registered key is ML.
 		require.NoError(t, short.ValidateBasic())
 		tx := extensionOptionsTxStub{messages: []sdk.Msg{&short}}
 		decorator := NewVerifyPQCDecorator(moduleKeeper, accountKeeper)

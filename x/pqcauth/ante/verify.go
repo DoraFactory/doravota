@@ -1,7 +1,6 @@
 package ante
 
 import (
-	"fmt"
 	"time"
 
 	errorsmod "cosmossdk.io/errors"
@@ -26,9 +25,10 @@ type VerifyPQCDecorator struct {
 }
 
 type preparedPQCVerification struct {
-	entry         types.SignerPQCSignature
-	key           types.PQCKeyRecord
-	accountNumber uint64
+	entry           types.SignerPQCSignature
+	key             types.PQCKeyRecord
+	accountNumber   uint64
+	verificationGas uint64
 }
 
 func NewVerifyPQCDecorator(
@@ -103,7 +103,6 @@ func (d VerifyPQCDecorator) AnteHandle(
 	}
 
 	requiredCount := 0
-	missingRequiredCount := 0
 	for index, signer := range signers {
 		account := d.accountKeeper.GetAccount(stateCtx, signer)
 		if account == nil {
@@ -158,7 +157,7 @@ func (d VerifyPQCDecorator) AnteHandle(
 			continue
 		}
 
-		_, policy, hasActiveKey := d.keeper.GetActiveSigningKey(stateCtx, signer)
+		activeKey, policy, hasActiveKey := d.keeper.GetActiveSigningKey(stateCtx, signer)
 		policyExpectsActiveKey := policy.CurrentSigningKeyId != 0
 		substituted := d.lifecycleProofSubstitutesPQC(stateCtx, tx, signer, hasActiveKey)
 		if policyExpectsActiveKey && !hasActiveKey && !substituted {
@@ -191,7 +190,11 @@ func (d VerifyPQCDecorator) AnteHandle(
 					index,
 				)
 			}
-			missingRequiredCount++
+			price, err := params.VerificationGasFor(activeKey.Algorithm)
+			if err != nil {
+				return ctx, err
+			}
+			ctx.GasMeter().ConsumeGas(price, "simulated pqcauth signature verification")
 		}
 	}
 
@@ -230,8 +233,9 @@ func (d VerifyPQCDecorator) AnteHandle(
 					entry.SignerIndex,
 				)
 			}
-			if !params.IsAlgorithmAllowed(entry.Algorithm) {
-				return ctx, fmt.Errorf("%w: %d", types.ErrUnsupportedAlgorithm, entry.Algorithm)
+			price, err := params.VerificationGasFor(key.Algorithm)
+			if err != nil {
+				return ctx, err
 			}
 			account := d.accountKeeper.GetAccount(stateCtx, signer)
 			if account == nil {
@@ -242,18 +246,18 @@ func (d VerifyPQCDecorator) AnteHandle(
 				)
 			}
 			preparedVerifications = append(preparedVerifications, preparedPQCVerification{
-				entry:         entry,
-				key:           key,
-				accountNumber: account.GetAccountNumber(),
+				entry:           entry,
+				key:             key,
+				accountNumber:   account.GetAccountNumber(),
+				verificationGas: price,
 			})
 		}
 	}
 
 	if simulate {
-		verificationCount := len(preparedVerifications) + missingRequiredCount
-		for i := 0; i < verificationCount; i++ {
+		for _, prepared := range preparedVerifications {
 			ctx.GasMeter().ConsumeGas(
-				params.EffectiveVerificationGas(),
+				prepared.verificationGas,
 				"simulated pqcauth signature verification",
 			)
 		}
@@ -299,7 +303,7 @@ func (d VerifyPQCDecorator) AnteHandle(
 			return ctx, err
 		}
 		ctx.GasMeter().ConsumeGas(
-			params.EffectiveVerificationGas(),
+			prepared.verificationGas,
 			"pqcauth transaction signature verification",
 		)
 		// CometBFT rechecks the same bytes already admitted by CheckTx(New).

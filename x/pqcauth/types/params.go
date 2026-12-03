@@ -57,6 +57,9 @@ func DefaultParams() Params {
 }
 
 func (p Params) Validate() error {
+	if p.SlhVerificationGasFloor != 0 && !p.slhEnabled() {
+		return fmt.Errorf("%w: invalid SLH verification gas floor", ErrInvalidParams)
+	}
 	if len(p.NetworkId) < 16 || len(p.NetworkId) > 64 {
 		return fmt.Errorf("%w: network_id length must be between 16 and 64 bytes", ErrInvalidParams)
 	}
@@ -173,11 +176,16 @@ func validateScheduledParams(p ScheduledParams) error {
 }
 
 func SupportedAlgorithm(algorithm Algorithm) bool {
-	return algorithm == Algorithm_ALGORITHM_ML_DSA_65
+	return algorithm == Algorithm_ALGORITHM_ML_DSA_65 || algorithm == Algorithm_ALGORITHM_SLH_DSA_SHA2_128S
 }
 
 func (p Params) IsAlgorithmAllowed(algorithm Algorithm) bool {
-	return SupportedAlgorithm(algorithm)
+	return algorithm == Algorithm_ALGORITHM_ML_DSA_65 ||
+		(algorithm == Algorithm_ALGORITHM_SLH_DSA_SHA2_128S && p.slhEnabled())
+}
+
+func (p Params) slhEnabled() bool {
+	return p.SlhVerificationGasFloor >= MinimumSLHVerificationGas && p.SlhVerificationGasFloor > MinimumVerificationGas && p.SlhVerificationGasFloor <= AbsoluteMaxVerificationGas
 }
 
 func (p Params) EffectiveEnforcementMode(height int64) EnforcementMode {
@@ -260,6 +268,8 @@ func CryptoAlgorithm(algorithm Algorithm) (pqccrypto.Algorithm, error) {
 	switch algorithm {
 	case Algorithm_ALGORITHM_ML_DSA_65:
 		return pqccrypto.AlgorithmMLDSA65, nil
+	case Algorithm_ALGORITHM_SLH_DSA_SHA2_128S:
+		return pqccrypto.AlgorithmSLHDSASHA2128s, nil
 	default:
 		return pqccrypto.AlgorithmUnspecified, fmt.Errorf("%w: %d", ErrUnsupportedAlgorithm, algorithm)
 	}

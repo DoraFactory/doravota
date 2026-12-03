@@ -20,8 +20,11 @@ const (
 
 const MaxContextSize = 255
 
-// MaxSignatureSize is the recovery preflight bound for the currently enabled chain rules.
-const MaxSignatureSize = cmtmldsa65.SignatureSize
+const MaxSignatureSize = slhSignatureSize
+
+func ValidSignatureSize(size int) bool {
+	return size == cmtmldsa65.SignatureSize || size == slhSignatureSize
+}
 
 var (
 	ErrUnsupportedAlgorithm = errors.New("unsupported PQC signature algorithm")

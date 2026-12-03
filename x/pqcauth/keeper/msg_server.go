@@ -676,6 +676,11 @@ func (m msgServer) UpdateParams(
 		)
 	}
 	requested := msg.Params
+	// Older governance clients omit this field. Never copy a proposed floor into state.
+	if requested.SlhVerificationGasFloor != 0 && requested.SlhVerificationGasFloor != current.SlhVerificationGasFloor {
+		return nil, types.ErrInvalidParams.Wrap("SLH verification gas floor is immutable")
+	}
+	requested.SlhVerificationGasFloor = current.SlhVerificationGasFloor
 	if msg.EmergencyOnly {
 		if !validEmergencyOnlyFields(current, requested) {
 			return nil, types.ErrInvalidParams.Wrap("emergency_only cannot change non-emergency parameters")
@@ -793,8 +798,9 @@ func VerifyKeyProof(
 	proof []byte,
 	signatureContext []byte,
 ) error {
-	if !params.IsAlgorithmAllowed(algorithm) {
-		return fmt.Errorf("%w: %d", types.ErrUnsupportedAlgorithm, algorithm)
+	price, err := params.VerificationGasFor(algorithm)
+	if err != nil {
+		return err
 	}
 	doc := types.KeyProofDocV1{
 		FormatVersion:        types.FormatVersionV1,
@@ -816,7 +822,7 @@ func VerifyKeyProof(
 	if err != nil {
 		return err
 	}
-	ctx.GasMeter().ConsumeGas(params.EffectiveVerificationGas(), "pqcauth key proof verification")
+	ctx.GasMeter().ConsumeGas(price, "pqcauth key proof verification")
 	// Recheck is a trusted local admission mode, not a transaction flag.
 	// Ordered owner sequences and the lifecycle checks protect the current
 	// policy/key binding. Review this assumption before enabling unordered

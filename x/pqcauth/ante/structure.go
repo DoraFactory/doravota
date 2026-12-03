@@ -240,6 +240,9 @@ func ExtractExtension(
 		if signature.Signer == "" || signature.KeyId == 0 || signature.PolicyVersion == 0 {
 			return nil, false, errorsmod.Wrap(types.ErrInvalidExtension, "incomplete signer entry")
 		}
+		if !params.IsAlgorithmAllowed(signature.Algorithm) {
+			return nil, false, types.ErrUnsupportedAlgorithm.Wrapf("%d", signature.Algorithm)
+		}
 		algorithm, err := types.CryptoAlgorithm(signature.Algorithm)
 		if err != nil {
 			return nil, false, err

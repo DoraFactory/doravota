@@ -79,6 +79,8 @@ message Params {
   EmergencySchedule pending_emergency = 20;
   // Gas charged for EACH ML-DSA authorization, key proof or recovery signature.
   uint64 verification_gas = 21;
+  // Immutable upgrade-set floor. Zero keeps SLH disabled on legacy state.
+  uint64 slh_verification_gas_floor = 22;
 }
 
 message EmergencySchedule {

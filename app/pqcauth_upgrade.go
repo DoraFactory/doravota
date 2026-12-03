@@ -19,6 +19,10 @@ const PQCAuthUpgradeName = "v1.1.0"
 
 const PQCValidationUpgradeName = "v1.2.0"
 
+// Candidate plan identity, independent of the eventual release tag.
+const PQCSLHUpgradeName = "pqcauth-slh-dsa-sha2-128s"
+const pqcSLHMarker = "vota/pqcauth/validation/slh-dsa-sha2-128s"
+
 const pqcValidationMarker = "vota/pqcauth/validation/v1.2.0"
 
 func (app *App) markPQCValidationActive(ctx sdk.Context) error {
@@ -46,7 +50,42 @@ func (app *App) checkPQCValidationHeight(ctx sdk.Context, nextHeight int64) erro
 	return nil
 }
 
+// Enforce the binary boundary even for ML transactions: validation errors and
+// gas consumed by invalid transactions are also consensus-visible.
+func (app *App) checkPQCSLHHeight(ctx sdk.Context, nextHeight int64) error {
+	if ctx.KVStore(app.keys[upgradetypes.StoreKey]).Has([]byte(pqcSLHMarker)) {
+		return nil
+	}
+	plan, err := app.UpgradeKeeper.GetUpgradePlan(ctx)
+	if err != nil || plan.Name != PQCSLHUpgradeName || plan.Height != nextHeight || app.UpgradeKeeper.IsSkipHeight(nextHeight) {
+		return fmt.Errorf("%s requires its scheduled upgrade at height %d", PQCSLHUpgradeName, nextHeight)
+	}
+	if pqctypes.MinimumSLHVerificationGas == 0 {
+		return fmt.Errorf("%s requires a release with a calibrated SLH verification gas floor", PQCSLHUpgradeName)
+	}
+	return nil
+}
+
 func (app *App) registerPQCAuthUpgrade() {
+	app.UpgradeKeeper.SetUpgradeHandler(PQCSLHUpgradeName, func(goCtx context.Context, plan upgradetypes.Plan, from module.VersionMap) (module.VersionMap, error) {
+		ctx := sdk.UnwrapSDKContext(goCtx)
+		if from[pqctypes.ModuleName] != 4 || !app.pqcValidationActive(ctx) || plan.Height != ctx.BlockHeight() || app.UpgradeKeeper.IsSkipHeight(plan.Height) {
+			return nil, fmt.Errorf("%s requires the active v1.2.0 rules at the scheduled height", PQCSLHUpgradeName)
+		}
+		block := ctx.ConsensusParams().Block
+		if block == nil {
+			return nil, fmt.Errorf("%s requires block gas parameters", PQCSLHUpgradeName)
+		}
+		params, err := app.PQCAuthKeeper.GetParams(ctx).WithSLHVerificationGasFloor(pqctypes.MinimumSLHVerificationGas, block.MaxGas)
+		if err != nil {
+			return nil, err
+		}
+		if err := app.PQCAuthKeeper.SetParams(ctx, params); err != nil {
+			return nil, err
+		}
+		ctx.KVStore(app.keys[upgradetypes.StoreKey]).Set([]byte(pqcSLHMarker), []byte{1})
+		return from, nil
+	})
 	app.UpgradeKeeper.SetUpgradeHandler(PQCValidationUpgradeName, func(goCtx context.Context, _ upgradetypes.Plan, from module.VersionMap) (module.VersionMap, error) {
 		if from[pqctypes.ModuleName] != 4 {
 			return nil, fmt.Errorf("%s requires PQCAuth module version 4", PQCValidationUpgradeName)
