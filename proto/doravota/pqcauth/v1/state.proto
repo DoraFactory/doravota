@@ -11,6 +11,7 @@ option (gogoproto.equal_all) = true;
 enum Algorithm {
   ALGORITHM_UNSPECIFIED = 0;
   ALGORITHM_ML_DSA_65 = 1;
+  ALGORITHM_SLH_DSA_SHA2_128S = 2;
 }
 
 // EnforcementMode controls which accounts must include valid PQC authorization.
