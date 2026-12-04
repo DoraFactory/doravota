@@ -1,0 +1,36 @@
+# go1.26.11 linux/amd64; CIRCL v1.6.5
+# CGO_ENABLED=0 taskset -c 3 go test -mod=readonly ./x/pqcauth/crypto -run '^$' -bench '^BenchmarkFactorVerify$' -cpu=1 -count=7 -benchtime=500ms
+goos: linux
+goarch: amd64
+pkg: github.com/DoraFactory/doravota/x/pqcauth/crypto
+cpu: Intel(R) Core(TM) Ultra 7 265
+BenchmarkFactorVerify/ML-DSA-65/valid         	    8048	     68728 ns/op	   44610 B/op	       7 allocs/op
+BenchmarkFactorVerify/ML-DSA-65/valid         	    8820	     68412 ns/op	   44610 B/op	       7 allocs/op
+BenchmarkFactorVerify/ML-DSA-65/valid         	    8851	     68563 ns/op	   44610 B/op	       7 allocs/op
+BenchmarkFactorVerify/ML-DSA-65/valid         	    8758	     68594 ns/op	   44610 B/op	       7 allocs/op
+BenchmarkFactorVerify/ML-DSA-65/valid         	    8844	     68602 ns/op	   44610 B/op	       7 allocs/op
+BenchmarkFactorVerify/ML-DSA-65/valid         	    8793	     68904 ns/op	   44610 B/op	       7 allocs/op
+BenchmarkFactorVerify/ML-DSA-65/valid         	    8622	     68966 ns/op	   44610 B/op	       7 allocs/op
+BenchmarkFactorVerify/ML-DSA-65/invalid       	    8774	     68729 ns/op	   44610 B/op	       7 allocs/op
+BenchmarkFactorVerify/ML-DSA-65/invalid       	    8834	     68418 ns/op	   44610 B/op	       7 allocs/op
+BenchmarkFactorVerify/ML-DSA-65/invalid       	    8883	     68447 ns/op	   44610 B/op	       7 allocs/op
+BenchmarkFactorVerify/ML-DSA-65/invalid       	    8869	     68640 ns/op	   44610 B/op	       7 allocs/op
+BenchmarkFactorVerify/ML-DSA-65/invalid       	    8811	     68491 ns/op	   44610 B/op	       7 allocs/op
+BenchmarkFactorVerify/ML-DSA-65/invalid       	    8829	     68513 ns/op	   44610 B/op	       7 allocs/op
+BenchmarkFactorVerify/ML-DSA-65/invalid       	    8650	     68512 ns/op	   44610 B/op	       7 allocs/op
+BenchmarkFactorVerify/SLH-DSA-SHA2-128s/valid 	    3752	    159464 ns/op	    8298 B/op	      29 allocs/op
+BenchmarkFactorVerify/SLH-DSA-SHA2-128s/valid 	    3822	    158967 ns/op	    8298 B/op	      29 allocs/op
+BenchmarkFactorVerify/SLH-DSA-SHA2-128s/valid 	    3799	    159618 ns/op	    8298 B/op	      29 allocs/op
+BenchmarkFactorVerify/SLH-DSA-SHA2-128s/valid 	    3838	    159341 ns/op	    8298 B/op	      29 allocs/op
+BenchmarkFactorVerify/SLH-DSA-SHA2-128s/valid 	    3801	    159486 ns/op	    8298 B/op	      29 allocs/op
+BenchmarkFactorVerify/SLH-DSA-SHA2-128s/valid 	    3770	    159154 ns/op	    8298 B/op	      29 allocs/op
+BenchmarkFactorVerify/SLH-DSA-SHA2-128s/valid 	    3783	    159521 ns/op	    8298 B/op	      29 allocs/op
+BenchmarkFactorVerify/SLH-DSA-SHA2-128s/invalid         	    3699	    162184 ns/op	    8298 B/op	      29 allocs/op
+BenchmarkFactorVerify/SLH-DSA-SHA2-128s/invalid         	    3772	    161883 ns/op	    8298 B/op	      29 allocs/op
+BenchmarkFactorVerify/SLH-DSA-SHA2-128s/invalid         	    3698	    161782 ns/op	    8298 B/op	      29 allocs/op
+BenchmarkFactorVerify/SLH-DSA-SHA2-128s/invalid         	    3748	    161458 ns/op	    8298 B/op	      29 allocs/op
+BenchmarkFactorVerify/SLH-DSA-SHA2-128s/invalid         	    3756	    163331 ns/op	    8298 B/op	      29 allocs/op
+BenchmarkFactorVerify/SLH-DSA-SHA2-128s/invalid         	    3708	    161806 ns/op	    8298 B/op	      29 allocs/op
+BenchmarkFactorVerify/SLH-DSA-SHA2-128s/invalid         	    3771	    161783 ns/op	    8298 B/op	      29 allocs/op
+PASS
+ok  	github.com/DoraFactory/doravota/x/pqcauth/crypto	18.519s

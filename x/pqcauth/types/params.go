@@ -185,7 +185,7 @@ func (p Params) IsAlgorithmAllowed(algorithm Algorithm) bool {
 }
 
 func (p Params) slhEnabled() bool {
-	return p.SlhVerificationGasFloor >= MinimumSLHVerificationGas && p.SlhVerificationGasFloor > MinimumVerificationGas && p.SlhVerificationGasFloor <= AbsoluteMaxVerificationGas
+	return MinimumSLHVerificationGas > 0 && p.SlhVerificationGasFloor >= MinimumSLHVerificationGas && p.SlhVerificationGasFloor <= AbsoluteMaxVerificationGas
 }
 
 func (p Params) EffectiveEnforcementMode(height int64) EnforcementMode {

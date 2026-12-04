@@ -61,3 +61,16 @@ func TestCapacityPreflightPreservesEmergencyGovernance(t *testing.T) {
 	require.Zero(t, response.ActivationHeight)
 	require.Nil(t, k2.GetParams(ctx2).Pending)
 }
+
+func TestSLHGovernanceReservesLifecycleGas(t *testing.T) {
+	k, ctx := setupKeeper(t, 10)
+	ctx = ctx.WithConsensusParams(tmproto.ConsensusParams{Block: &tmproto.BlockParams{MaxGas: 100_000}})
+	p := types.DefaultParams()
+	p.SlhVerificationGasFloor = types.MinimumSLHVerificationGas
+	require.NoError(t, k.SetParams(ctx, p))
+	requested := p
+	requested.VerificationGas++
+	_, err := NewMsgServer(k).UpdateParams(ctx, &types.MsgUpdateParams{Authority: k.Authority(), Params: requested})
+	require.ErrorIs(t, err, types.ErrInvalidParams)
+	require.Equal(t, p, k.GetParams(ctx))
+}

@@ -44,11 +44,17 @@ type pqcChain struct {
 
 func newPQCChain(t *testing.T, params ...pqctypes.Params) *pqcChain {
 	t.Helper()
+	return newPQCChainWithBlockGas(t, tmtypes.DefaultConsensusParams().Block.MaxGas, params...)
+}
+
+func newPQCChainWithBlockGas(t *testing.T, blockGas int64, params ...pqctypes.Params) *pqcChain {
+	t.Helper()
 	a := policyTestApp(t)
 	key, other := secp256k1.GenPrivKey(), secp256k1.GenPrivKey()
 	owner := sdk.AccAddress(key.PubKey().Address())
 	second := sdk.AccAddress(other.PubKey().Address())
 	cp := tmtypes.DefaultConsensusParams().ToProto()
+	cp.Block.MaxGas = blockGas
 	genesis, err := simtestutil.GenesisStateWithValSet(a.AppCodec(), app.NewDefaultGenesisState(a.AppCodec()), tmtypes.NewValidatorSet([]*tmtypes.Validator{tmtypes.NewValidator(ed25519.GenPrivKey().PubKey(), 1)}), []authtypes.GenesisAccount{authtypes.NewBaseAccountWithAddress(owner), authtypes.NewBaseAccountWithAddress(second)}, banktypes.Balance{Address: owner.String(), Coins: sdk.NewCoins(sdk.NewInt64Coin(sdk.DefaultBondDenom, 100000000))}, banktypes.Balance{Address: second.String(), Coins: sdk.NewCoins(sdk.NewInt64Coin(sdk.DefaultBondDenom, 1000000))})
 	require.NoError(t, err)
 	if len(params) != 0 {

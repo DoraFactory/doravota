@@ -16,9 +16,9 @@ type VerificationGasEstimate struct {
 	Total                  uint64 `json:"total"`
 }
 
-// MinimumSLHVerificationGas is set from verification benchmarks before release.
-// Zero prevents the coordinated upgrade from enabling an unpriced verifier.
-const MinimumSLHVerificationGas uint64 = 0
+// Candidate floor: 750 * max(valid, invalid SLH/ML median time ratios),
+// rounded up to 50 gas. See crypto/testdata/verify-linux-amd64.txt.
+const MinimumSLHVerificationGas uint64 = 1_800
 
 func (p Params) VerificationGasFor(algorithm Algorithm) (uint64, error) {
 	if !p.IsAlgorithmAllowed(algorithm) {

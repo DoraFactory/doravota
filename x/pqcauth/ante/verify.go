@@ -183,7 +183,7 @@ func (d VerifyPQCDecorator) AnteHandle(
 			if params.EmergencyMode == types.EmergencyMode_EMERGENCY_MODE_PAUSE_PQC_TRANSACTIONS {
 				return ctx, types.ErrEmergencyPause
 			}
-			if !simulate {
+			if !simulate || !hasActiveKey {
 				return ctx, errorsmod.Wrapf(
 					types.ErrPQCRequired,
 					"missing signer index %d",

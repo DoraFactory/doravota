@@ -648,6 +648,23 @@ func TestSimulationWithoutExtensionConsumesRequiredSignatureGas(t *testing.T) {
 	})
 }
 
+func TestUnregisteredClassicSignerRequiresPQCInSimulationAndDelivery(t *testing.T) {
+	ctx, moduleKeeper, accounts, config, _ := setupAnteTest(t)
+	params := moduleKeeper.GetParams(ctx)
+	params.EnforcementMode = types.EnforcementMode_ENFORCEMENT_MODE_REQUIRED
+	require.NoError(t, moduleKeeper.SetParams(ctx, params))
+	pk := secp256k1.GenPrivKey().PubKey()
+	owner := sdk.AccAddress(pk.Address())
+	accounts.accounts[owner.String()] = authtypes.NewBaseAccount(owner, pk, 3, 0)
+	builder := config.NewTxBuilder()
+	require.NoError(t, builder.SetMsgs(&banktypes.MsgSend{FromAddress: owner.String(), ToAddress: accounts.account.GetAddress().String(), Amount: sdk.NewCoins(sdk.NewInt64Coin("stake", 1))}))
+	require.NoError(t, builder.SetSignatures(txsigning.SignatureV2{PubKey: pk, Data: &txsigning.SingleSignatureData{SignMode: txsigning.SignMode_SIGN_MODE_DIRECT}}))
+	for _, simulate := range []bool{true, false} {
+		_, err := NewVerifyPQCDecorator(moduleKeeper, accounts).AnteHandle(ctx, builder.GetTx(), simulate, nil)
+		require.ErrorIs(t, err, types.ErrPQCRequired)
+	}
+}
+
 func TestSimulationSkipsPQCSignatureCryptoButDeliveryRejectsPlaceholder(t *testing.T) {
 	ctx, moduleKeeper, accountKeeper, txConfig, privateKey := setupAnteTest(t)
 	builder, tx := buildProtectedTx(

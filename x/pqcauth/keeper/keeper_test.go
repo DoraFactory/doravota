@@ -25,6 +25,10 @@ import (
 	"github.com/DoraFactory/doravota/x/pqcauth/types"
 )
 
+func (classicAccountKeeperStub) GetParams(context.Context) authtypes.Params {
+	return authtypes.DefaultParams()
+}
+
 type classicAccountKeeperStub struct{}
 
 func (classicAccountKeeperStub) GetAccount(
@@ -32,6 +36,10 @@ func (classicAccountKeeperStub) GetAccount(
 	address sdk.AccAddress,
 ) sdk.AccountI {
 	return authtypes.NewBaseAccount(address, secp256k1.GenPrivKey().PubKey(), 0, 0)
+}
+
+func (fixedAccountKeeperStub) GetParams(context.Context) authtypes.Params {
+	return authtypes.DefaultParams()
 }
 
 type fixedAccountKeeperStub struct {

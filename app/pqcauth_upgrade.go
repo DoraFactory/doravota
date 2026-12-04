@@ -76,7 +76,7 @@ func (app *App) registerPQCAuthUpgrade() {
 		if block == nil {
 			return nil, fmt.Errorf("%s requires block gas parameters", PQCSLHUpgradeName)
 		}
-		params, err := app.PQCAuthKeeper.GetParams(ctx).WithSLHVerificationGasFloor(pqctypes.MinimumSLHVerificationGas, block.MaxGas)
+		params, err := app.PQCAuthKeeper.GetParams(ctx).WithSLHVerificationGasFloor(pqctypes.MinimumSLHVerificationGas, block.MaxGas, app.AccountKeeper.GetParams(ctx), ctx.KVGasConfig())
 		if err != nil {
 			return nil, err
 		}

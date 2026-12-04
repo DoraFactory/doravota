@@ -167,6 +167,7 @@ func TestPQCValidationRequiresInitializedParams(t *testing.T) {
 func TestPQCSLHUpgradeRequiresScheduledHeightAndCalibratedFloor(t *testing.T) {
 	a := newPQCChain(t).app
 	ctx := a.NewNextBlockContext(tmproto.Header{ChainID: "policy-test", Height: 20}).WithHeaderInfo(header.Info{Height: 20})
+	ctx = ctx.WithConsensusParams(a.GetConsensusParams(ctx))
 	ctx.KVStore(a.GetKey(upgradetypes.StoreKey)).Delete([]byte("vota/pqcauth/validation/slh-dsa-sha2-128s"))
 	before := a.PQCAuthKeeper.GetParams(ctx)
 	require.Zero(t, before.SlhVerificationGasFloor)

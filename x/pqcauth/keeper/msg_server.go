@@ -709,7 +709,13 @@ func (m msgServer) UpdateParams(
 		// Emergency and cancellation remain available after an independent gas cut.
 		if requested.VerificationGas != current.VerificationGas {
 			if block := ctx.ConsensusParams().Block; block != nil {
-				if err := requested.ValidateVerificationGasCapacity(block.MaxGas); err != nil {
+				var err error
+				if requested.SlhVerificationGasFloor == 0 {
+					err = requested.ValidateVerificationGasCapacity(block.MaxGas)
+				} else {
+					err = requested.ValidateLifecycleGasCapacity(block.MaxGas, m.accountKeeper.GetParams(ctx), ctx.KVGasConfig())
+				}
+				if err != nil {
 					return nil, err
 				}
 			}

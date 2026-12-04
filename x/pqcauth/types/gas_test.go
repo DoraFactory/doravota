@@ -4,6 +4,9 @@ import (
 	"math"
 	"testing"
 
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
+	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,13 +43,15 @@ func TestEstimateVerificationGasRejectsOverflow(t *testing.T) {
 func TestSLHActivationAndMixedVerificationPrices(t *testing.T) {
 	const floor = uint64(25_000) // illustrative fixture price
 	legacy := DefaultParams()
+	auth, kv := authtypes.DefaultParams(), storetypes.KVGasConfig()
+	const nonCryptoBudget = 32*1024*10 + 2*1000 + 128*1000 + 64*1024*3 + 32*2000 + 32*1024*30
 	_, err := EstimateMixedVerificationGas(legacy, 1, 1, 1, 1)
 	require.ErrorIs(t, err, ErrUnsupportedAlgorithm)
-	_, err = legacy.WithSLHVerificationGasFloor(0, -1)
+	_, err = legacy.WithSLHVerificationGasFloor(0, -1, auth, kv)
 	require.ErrorIs(t, err, ErrInvalidParams)
-	_, err = legacy.WithSLHVerificationGasFloor(floor, int64(3*floor))
+	_, err = legacy.WithSLHVerificationGasFloor(floor, int64(3*floor+nonCryptoBudget-1), auth, kv)
 	require.ErrorIs(t, err, ErrInvalidParams)
-	p, err := legacy.WithSLHVerificationGasFloor(floor, int64(3*floor+1))
+	p, err := legacy.WithSLHVerificationGasFloor(floor, int64(3*floor+nonCryptoBudget), auth, kv)
 	require.NoError(t, err)
 	estimate, err := EstimateMixedVerificationGas(p, 1, 2, 2, 1)
 	require.NoError(t, err)
@@ -61,9 +66,9 @@ func TestSLHActivationAndMixedVerificationPrices(t *testing.T) {
 	pending := legacy.AsScheduled()
 	pending.VerificationGas = 2 * floor
 	legacy.Pending, legacy.PendingActivationHeight = &pending, 100
-	_, err = legacy.WithSLHVerificationGasFloor(floor, int64(3*floor+1))
+	_, err = legacy.WithSLHVerificationGasFloor(floor, int64(3*floor+nonCryptoBudget), auth, kv)
 	require.ErrorIs(t, err, ErrInvalidParams)
-	p, err = legacy.WithSLHVerificationGasFloor(floor, -1)
+	p, err = legacy.WithSLHVerificationGasFloor(floor, -1, auth, kv)
 	require.NoError(t, err)
 	require.Equal(t, legacy.Pending, p.Pending)
 }

@@ -23,6 +23,10 @@ import (
 	"github.com/DoraFactory/doravota/x/pqcauth/types"
 )
 
+func (genesisAccountKeeperStub) GetParams(context.Context) authtypes.Params {
+	return authtypes.DefaultParams()
+}
+
 type genesisAccountKeeperStub struct {
 	account sdk.AccountI
 }

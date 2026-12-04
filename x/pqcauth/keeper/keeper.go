@@ -11,11 +11,13 @@ import (
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/query"
+	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 
 	"github.com/DoraFactory/doravota/x/pqcauth/types"
 )
 
 type AccountKeeper interface {
+	GetParams(context.Context) authtypes.Params
 	GetAccount(context.Context, sdk.AccAddress) sdk.AccountI
 }
 
