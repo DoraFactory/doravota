@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -46,12 +47,15 @@ func generatePQCNetworkLoad(t *testing.T, dir string) {
 	raw, err := os.ReadFile(filepath.Join(dir, "load-config.json"))
 	require.NoError(t, err)
 	var cfg struct {
-		ChainID        string            `json:"chain_id"`
-		Kind           string            `json:"kind"`
-		Phase          string            `json:"phase"`
-		Count          int               `json:"count"`
-		Params         json.RawMessage   `json:"params"`
-		AccountNumbers map[string]uint64 `json:"account_numbers"`
+		ChainID          string            `json:"chain_id"`
+		Kind             string            `json:"kind"`
+		Algorithm        string            `json:"algorithm"`
+		Signers          int               `json:"signers"`
+		IndependentPayer bool              `json:"independent_payer"`
+		Phase            string            `json:"phase"`
+		Count            int               `json:"count"`
+		Params           json.RawMessage   `json:"params"`
+		AccountNumbers   map[string]uint64 `json:"account_numbers"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &cfg))
 	require.True(t, strings.HasPrefix(cfg.ChainID, "pqc-isolated-"))
@@ -62,10 +66,27 @@ func generatePQCNetworkLoad(t *testing.T, dir string) {
 	p := pqctypes.DefaultParams()
 	require.NoError(t, a.AppCodec().UnmarshalJSON(cfg.Params, &p))
 	require.NoError(t, p.Validate())
+	if cfg.Signers == 0 {
+		cfg.Signers = 7
+	}
+	require.GreaterOrEqual(t, cfg.Signers, 2)
+	require.LessOrEqual(t, cfg.Signers, int(pqctypes.MaxPQCSigners))
+	if cfg.Algorithm == "" {
+		cfg.Algorithm = "ML-DSA-65"
+	} else {
+		require.Equal(t, "hybrid", cfg.Kind)
+		require.Contains(t, []string{"ML-DSA-65", "SLH-DSA-SHA2-128s", "mixed"}, cfg.Algorithm)
+		// Use identical enabled-chain parameters for both sides of a comparison.
+		if cfg.Phase == "prepare" {
+			p.SlhVerificationGasFloor = pqctypes.MinimumSLHVerificationGas
+		}
+		require.True(t, p.IsAlgorithmAllowed(pqctypes.Algorithm_ALGORITHM_SLH_DSA_SHA2_128S))
+	}
+	algorithms := make([]pqctypes.Algorithm, cfg.Signers)
 	genesis := pqctypes.GenesisState{Params: p}
-	keys := make([]cryptotypes.PrivKey, 7)
-	addresses := make([]string, 7)
-	factorKeys := make([][]byte, 7)
+	keys := make([]cryptotypes.PrivKey, cfg.Signers)
+	addresses := make([]string, cfg.Signers)
+	factorKeys := make([][]byte, cfg.Signers)
 	for i := range keys {
 		seed := sha256.Sum256([]byte(fmt.Sprintf("PUBLIC SYNTHETIC PQC LOAD ONLY/%s/%d", cfg.Kind, i)))
 		keys[i] = secp256k1.GenPrivKeyFromSecret(seed[:])
@@ -77,14 +98,20 @@ func generatePQCNetworkLoad(t *testing.T, dir string) {
 		owner := sdk.AccAddress(keys[i].PubKey().Address()).String()
 		addresses[i] = owner
 		if cfg.Kind == "hybrid" {
+			algorithms[i] = pqctypes.Algorithm_ALGORITHM_ML_DSA_65
+			if cfg.Algorithm == "SLH-DSA-SHA2-128s" || (cfg.Algorithm == "mixed" && i%2 == 1) {
+				algorithms[i] = pqctypes.Algorithm_ALGORITHM_SLH_DSA_SHA2_128S
+			}
+			ca, err := pqctypes.CryptoAlgorithm(algorithms[i])
+			require.NoError(t, err)
 			for role := 1; role <= 2; role++ {
-				fs := sha256.Sum256([]byte(fmt.Sprintf("PUBLIC SYNTHETIC FACTOR ONLY/%d/%d", i, role)))
-				pub, priv, e := pqccrypto.GenerateMLDSA65Key(bytes.NewReader(fs[:]))
+				fs := sha512.Sum512([]byte(fmt.Sprintf("PUBLIC SYNTHETIC FACTOR ONLY/%d/%d/%d", algorithms[i], i, role)))
+				pub, priv, e := pqccrypto.GenerateKey(ca, bytes.NewReader(fs[:]))
 				require.NoError(t, e)
 				if role == 1 {
 					factorKeys[i] = priv
 				}
-				genesis.Keys = append(genesis.Keys, pqctypes.PQCKeyRecord{Owner: owner, KeyId: uint64(role), Algorithm: pqctypes.Algorithm_ALGORITHM_ML_DSA_65, PublicKey: pub, Role: pqctypes.KeyRole(role), Status: pqctypes.KeyStatus_KEY_STATUS_LIVE, CreatedHeight: 1, EffectiveHeight: 1})
+				genesis.Keys = append(genesis.Keys, pqctypes.PQCKeyRecord{Owner: owner, KeyId: uint64(role), Algorithm: algorithms[i], PublicKey: pub, Role: pqctypes.KeyRole(role), Status: pqctypes.KeyStatus_KEY_STATUS_LIVE, CreatedHeight: 1, EffectiveHeight: 1})
 			}
 			genesis.Policies = append(genesis.Policies, pqctypes.AccountPolicy{Owner: owner, CurrentSigningKeyId: 1, RecoveryKeyId: 2, SelfEnforced: true, PolicyVersion: 1})
 			genesis.KeySequences = append(genesis.KeySequences, pqctypes.AccountKeySequence{Owner: owner, NextKeyId: 3})
@@ -114,13 +141,17 @@ func generatePQCNetworkLoad(t *testing.T, dir string) {
 	enc := json.NewEncoder(file)
 	for n := 0; n < cfg.Count; n++ {
 		b := a.TxConfig().NewTxBuilder()
-		msgs := make([]sdk.Msg, 7)
-		sigs := make([]signing.SignatureV2, 7)
+		msgs := make([]sdk.Msg, cfg.Signers)
+		sigs := make([]signing.SignatureV2, cfg.Signers)
 		for i, key := range keys {
 			owner := sdk.AccAddress(key.PubKey().Address())
-			to := sdk.AccAddress(keys[(i+1)%7].PubKey().Address())
+			to := sdk.AccAddress(keys[(i+1)%len(keys)].PubKey().Address())
 			msgs[i] = banktypes.NewMsgSend(owner, to, sdk.NewCoins(sdk.NewInt64Coin("peaka", 1)))
 			sigs[i] = signing.SignatureV2{PubKey: key.PubKey(), Sequence: uint64(n), Data: &signing.SingleSignatureData{SignMode: signing.SignMode_SIGN_MODE_DIRECT}}
+		}
+		if cfg.IndependentPayer {
+			msgs = msgs[:len(msgs)-1]
+			b.SetFeePayer(sdk.AccAddress(keys[len(keys)-1].PubKey().Address()))
 		}
 		require.NoError(t, b.SetMsgs(msgs...))
 		b.SetGasLimit(3_000_000)
@@ -132,13 +163,15 @@ func generatePQCNetworkLoad(t *testing.T, dir string) {
 			for i := range keys {
 				number, ok := cfg.AccountNumbers[addresses[i]]
 				require.True(t, ok)
-				doc, e := pqctypes.NewPQCSignDocV1(tx, p.NetworkId, cfg.ChainID, number, uint64(n), uint32(i), addresses[i], 1, pqctypes.Algorithm_ALGORITHM_ML_DSA_65, 1)
+				doc, e := pqctypes.NewPQCSignDocV1(tx, p.NetworkId, cfg.ChainID, number, uint64(n), uint32(i), addresses[i], 1, algorithms[i], 1)
 				require.NoError(t, e)
 				bz, e := pqctypes.MarshalPQCSignDocV1(doc)
 				require.NoError(t, e)
-				sig, e := pqccrypto.SignMLDSA65(factorKeys[i], bz, []byte(pqctypes.TxSignatureContext), false)
+				ca, e := pqctypes.CryptoAlgorithm(algorithms[i])
 				require.NoError(t, e)
-				ext.Signatures = append(ext.Signatures, pqctypes.SignerPQCSignature{SignerIndex: uint32(i), Signer: addresses[i], KeyId: 1, Algorithm: pqctypes.Algorithm_ALGORITHM_ML_DSA_65, PolicyVersion: 1, Signature: sig})
+				sig, e := pqccrypto.Sign(ca, factorKeys[i], bz, []byte(pqctypes.TxSignatureContext))
+				require.NoError(t, e)
+				ext.Signatures = append(ext.Signatures, pqctypes.SignerPQCSignature{SignerIndex: uint32(i), Signer: addresses[i], KeyId: 1, Algorithm: algorithms[i], PolicyVersion: 1, Signature: sig})
 			}
 			any, e := codectypes.NewAnyWithValue(&ext)
 			require.NoError(t, e)

@@ -6,6 +6,7 @@ No external RPC, production wallet or mainnet snapshot is accepted. Preserves
 evidence, stops only children it started. Throughput is NOT a hardware guarantee.
 """
 import argparse
+import base64
 import datetime
 import hashlib
 import importlib.util
@@ -158,12 +159,12 @@ class LoopbackGate:
             listener.close()
 
 
-def install_hybrid_public_keys(genesis, generated):
+def install_hybrid_public_keys(genesis, generated, signer_count=7):
     """A pre-enrolled synthetic owner must already have its classic SDK key."""
     owners = set(generated["addresses"])
     keys = generated["account_public_keys"]
-    if len(owners) != 7 or set(keys) != owners:
-        raise ValueError("hybrid fixture must contain exactly seven owner public keys")
+    if len(owners) != signer_count or set(keys) != owners:
+        raise ValueError("hybrid fixture must contain one owner public key per requested signer")
     matched = set()
     for account in genesis["app_state"]["auth"]["accounts"]:
         owner = account.get("address")
@@ -267,21 +268,35 @@ def main():
     parser.add_argument("--fixture-binary", required=True)
     parser.add_argument("--work-dir", required=True)
     parser.add_argument("--kind", choices=["hybrid", "classic", "native"], required=True)
+    parser.add_argument("--algorithm", choices=["ML-DSA-65", "SLH-DSA-SHA2-128s", "mixed"], help="PQC factor for hybrid classic accounts")
+    parser.add_argument("--signers", type=int, choices=range(2, 9), default=7)
+    parser.add_argument("--independent-payer", action="store_true", help="use the final signer exclusively as fee payer")
+    parser.add_argument("--test-auth-sig-limit", type=int, choices=[7, 8],
+                        help="override x/auth signature count in this isolated genesis")
     parser.add_argument("--count", type=int, default=5000)
     parser.add_argument("--rpc-port", type=int, default=28657)
+    parser.add_argument("--target-tps", type=float, help="pace submissions with all validators producing blocks")
     parser.add_argument("--baseline-blocks", type=int, default=12)
+    parser.add_argument("--fixture-timeout", type=int, help="offline fixture generation limit in seconds (600 for ML, 21600 with SLH)")
     parser.add_argument("--timeout", type=int, default=900)
     parser.add_argument("--all-validator-pools", action="store_true",
                         help="offline test only: prefill every validator, then reconnect over loopback")
     args = parser.parse_args()
-    if not 1 <= args.count <= 5000 or args.baseline_blocks < 3 or args.timeout <= 0:
+    if args.fixture_timeout is None:
+        args.fixture_timeout = 21600 if args.algorithm in ("mixed", "SLH-DSA-SHA2-128s") else 600
+    if not 1 <= args.count <= 5000 or args.baseline_blocks < 3 or args.timeout <= 0 or args.fixture_timeout <= 0:
         parser.error("count must be 1..5000; baseline-blocks >= 3; timeout > 0")
+    if args.target_tps is not None and (not math.isfinite(args.target_tps) or args.target_tps <= 0 or args.all_validator_pools):
+        parser.error("--target-tps must be positive and requires live consensus")
+    if args.algorithm and args.kind != "hybrid":
+        parser.error("--algorithm requires --kind hybrid")
     args.rounds = 1
     fixture = Path(args.fixture_binary).resolve(strict=True)
     r = lifecycle.Rehearsal(args)
     gate = None
-    result = {"kind": args.kind, "requested_txs": args.count, "signers_per_tx": 7, "declared_gas_per_tx": 3000000,
-              "prefill_mode": "all-validator-pools" if args.all_validator_pools else "node0-only",
+    result = {"kind": args.kind, "algorithm": (args.algorithm or "ML-DSA-65") if args.kind == "hybrid" else None, "requested_txs": args.count, "signers_per_tx": args.signers, "independent_payer": args.independent_payer, "declared_gas_per_tx": 3000000,
+              "prefill_mode": "live" if args.target_tps else ("all-validator-pools" if args.all_validator_pools else "node0-only"),
+              "target_tps": args.target_tps,
               "admission_rpc_requests": args.count * (4 if args.all_validator_pools else 1),
               "admission_p95_scope": "node0 broadcast_tx_sync requests only",
               "limitations": ["single shared host, not minimum hardware certification",
@@ -291,9 +306,9 @@ def main():
     def generate(config):
         r.save("load-config", config)
         with (r.evidence / ("fixture-" + config["phase"] + ".log")).open("w") as log:
-            subprocess.run([str(fixture), "-test.run=^TestPQCAuthGenerateNetworkLoad$", "-test.v", "-test.timeout=10m"],
+            subprocess.run([str(fixture), "-test.run=^TestPQCAuthGenerateNetworkLoad$", "-test.v", f"-test.timeout={args.fixture_timeout}s"],
                            env={**r.env, "PQC_NETWORK_LOAD_DIR": str(r.evidence)}, stdout=log, stderr=subprocess.STDOUT,
-                           check=True, timeout=610)
+                           check=True, timeout=args.fixture_timeout + 10)
     try:
         r.setup()
         if args.all_validator_pools:
@@ -301,7 +316,8 @@ def main():
             r.save("loopback-gate", {"ports": gate.ports, "scope": "same forwarders for baseline and load; no unsafe RPC"})
         gp = r.root / "node0/config/genesis.json"
         genesis = json.loads(gp.read_text())
-        config = {"chain_id": r.chain, "kind": args.kind, "phase": "prepare", "count": args.count,
+        config = {"chain_id": r.chain, "kind": args.kind, "algorithm": args.algorithm or "", "phase": "prepare", "count": args.count,
+                  "signers": args.signers, "independent_payer": args.independent_payer,
                   "params": genesis["app_state"]["pqcauth"]["params"]}
         generate(config)
         generated = json.loads((r.evidence / "load-genesis.json").read_text())
@@ -309,7 +325,11 @@ def main():
             r.cli("genesis", "add-genesis-account", address, "100000000000000000000000000peaka")
         genesis = json.loads(gp.read_text())
         if args.kind == "hybrid":
-            install_hybrid_public_keys(genesis, generated)
+            install_hybrid_public_keys(genesis, generated, args.signers)
+        auth = genesis["app_state"]["auth"]["params"]
+        if args.test_auth_sig_limit is not None:
+            auth["tx_sig_limit"] = str(args.test_auth_sig_limit)
+        result["sdk_tx_sig_limit"] = int(auth["tx_sig_limit"])
         genesis["app_state"]["pqcauth"] = generated["pqcauth"]
         genesis["consensus"]["params"]["block"].update(max_gas="600000000", max_bytes="22020096")
         # These are declared experiment settings, not a query of mainnet.
@@ -331,7 +351,9 @@ def main():
         config.update(phase="sign", params=r.query("pqcauth", "params")["params"], account_numbers={address: account_number(r.query("auth", "account", address))
                                                     for address in generated["addresses"]})
         assert all(v is not None for v in config["account_numbers"].values())
+        signing_start = time.monotonic()
         generate(config)
+        result["fixture_signing_seconds"] = time.monotonic() - signing_start
         # Temporarily remove quorum so initial CheckTx genuinely fills the pool.
         # All validators and all funds are synthetic and owned by this process.
         if args.all_validator_pools:
@@ -339,13 +361,14 @@ def main():
             r.wait(lambda: all(int(r.rpc("status", i)["sync_info"]["latest_block_height"]) > before_pause for i in range(4)))
             gate.pause()
             r.wait(lambda: all(int(r.rpc("net_info", i)["n_peers"]) == 0 for i in range(4)))
-        else:
+        elif not args.target_tps:
             for i in (1, 2, 3):
                 r.stop(i)
         start_height = r.height()
         if args.all_validator_pools:
             r.save("isolated-empty-pools", verify_isolated_pools(r, start_height, 0))
         admissions = []
+        pending_hashes = set()
         begin = time.monotonic()
         url = f"http://127.0.0.1:{r.base}/"
         with (r.evidence / "load-txs.jsonl").open() as txs, (r.evidence / "admission.jsonl").open("w") as logs:
@@ -353,6 +376,8 @@ def main():
                 tx = json.loads(line)
                 req = urllib.request.Request(url, json.dumps({"jsonrpc": "2.0", "id": index,
                     "method": "broadcast_tx_sync", "params": {"tx": tx["tx"]}}).encode(), {"Content-Type": "application/json"})
+                if args.target_tps:
+                    time.sleep(max(0, begin + index / args.target_tps - time.monotonic()))
                 before = time.monotonic()
                 with urllib.request.urlopen(req, timeout=30) as response:
                     data = json.load(response)
@@ -360,6 +385,8 @@ def main():
                 record = {"index": index, "seconds": elapsed, "bytes": tx["bytes"], "response": data}
                 logs.write(json.dumps(record) + "\n")
                 assert "result" in data and int(data["result"]["code"]) == 0, record
+                assert data["result"]["hash"].upper() == tx["hash"], record
+                pending_hashes.add(tx["hash"])
                 admissions.append(elapsed)
                 if args.all_validator_pools:
                     # Same signed bytes, same sequence order, distinct local pools.
@@ -372,14 +399,16 @@ def main():
                         assert "result" in reply and int(reply["result"]["code"]) == 0, reply
                 if (index + 1) % 500 == 0:
                     print("admitted", index + 1, "seconds", round(time.monotonic() - begin, 2), flush=True)
-        assert int(r.rpc("num_unconfirmed_txs")["n_txs"]) == args.count
+        if not args.target_tps:
+            assert int(r.rpc("num_unconfirmed_txs")["n_txs"]) == args.count
         result["admission_seconds"] = time.monotonic() - begin
+        result["broadcast_tps"] = args.count / result["admission_seconds"]
         result["admission_p95_seconds"] = percentile(admissions, .95)
         r.save("full-mempool", r.rpc("num_unconfirmed_txs"))
         if args.all_validator_pools:
             r.save("isolated-full-pools", verify_isolated_pools(r, start_height, args.count))
             gate.resume()
-        else:
+        elif not args.target_tps:
             for i in (1, 2, 3):
                 r.start(i)
         drain_start = time.monotonic()
@@ -396,9 +425,14 @@ def main():
                 next_height = scanned + 1
                 block, receipt = read_finalized_block(r, next_height, deadline)
                 outcomes = receipt.get("txs_results") or []
+                for encoded in block["data"]["txs"] or []:
+                    tx_hash = hashlib.sha256(base64.b64decode(encoded, validate=True)).hexdigest().upper()
+                    if tx_hash not in pending_hashes:
+                        raise ValueError(f"unexpected or duplicate transaction {tx_hash} at {next_height}")
+                    pending_hashes.remove(tx_hash)
                 committed += len(outcomes)
                 blocks.append({"height": next_height, "time": block["header"]["time"], "timestamp": block_time(block),
-                               "transactions": len(outcomes), "signature_verifications": len(outcomes) * 7,
+                               "transactions": len(outcomes), "signature_verifications": len(outcomes) * args.signers,
                                "gas_used": sum(int(x["gas_used"]) for x in outcomes)})
                 r.save("loaded-blocks", blocks)
                 # Advance only after the matching complete results are validated.
@@ -411,7 +445,9 @@ def main():
                         total_rss += int(line.split()[1]) * 1024
             peak_rss = max(peak_rss, total_rss)
             time.sleep(.5)
-        assert committed == args.count
+        assert committed == args.count and not pending_hashes
+        if args.target_tps:
+            result["confirmed_tps_over_observed_run"] = committed / (time.monotonic() - begin)
         result["drain_seconds"] = time.monotonic() - drain_start
         r.agreement("final-four-validator-agreement")
         for address in generated["addresses"]:

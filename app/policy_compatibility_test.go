@@ -2,6 +2,8 @@ package app_test
 
 import (
 	"encoding/json"
+	"fmt"
+	pqctypes "github.com/DoraFactory/doravota/x/pqcauth/types"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	govv1beta1 "github.com/cosmos/cosmos-sdk/x/gov/types/v1beta1"
 	"testing"
@@ -86,26 +88,35 @@ func TestSDKProposalPolicyWithoutBridgeOverrides(t *testing.T) {
 func int64Ptr(n int64) *int64 { return &n }
 
 func TestInitChainPreservesConsensusGas(t *testing.T) {
-	for _, gas := range []int64{-1, 0, 600_000_000} {
-		t.Run(sdkmath.NewInt(gas).String(), func(t *testing.T) {
-			a := policyTestApp(t)
-			pub := ed25519.GenPrivKey().PubKey()
-			valSet := tmtypes.NewValidatorSet([]*tmtypes.Validator{tmtypes.NewValidator(pub, 1)})
-			genesis, err := simtestutil.GenesisStateWithValSet(a.AppCodec(), app.NewDefaultGenesisState(a.AppCodec()), valSet,
-				[]authtypes.GenesisAccount{authtypes.NewBaseAccountWithAddress(sdk.AccAddress(pub.Address()))})
-			require.NoError(t, err)
-			raw, err := json.Marshal(genesis)
-			require.NoError(t, err)
-			cp := tmtypes.DefaultConsensusParams().ToProto()
-			cp.Block.MaxGas = gas
-			response, err := a.InitChain(&abci.RequestInitChain{
-				ChainId: "policy-test", InitialHeight: 1, Time: time.Unix(1_700_000_000, 0),
-				ConsensusParams: &cp, AppStateBytes: raw,
+	for _, floor := range []uint64{0, pqctypes.MinimumSLHVerificationGas} {
+		for _, gas := range []int64{-1, 0, 600_000_000} {
+			t.Run(fmt.Sprintf("floor=%d/gas=%d", floor, gas), func(t *testing.T) {
+				a := policyTestApp(t)
+				pub := ed25519.GenPrivKey().PubKey()
+				valSet := tmtypes.NewValidatorSet([]*tmtypes.Validator{tmtypes.NewValidator(pub, 1)})
+				genesis, err := simtestutil.GenesisStateWithValSet(a.AppCodec(), app.NewDefaultGenesisState(a.AppCodec()), valSet,
+					[]authtypes.GenesisAccount{authtypes.NewBaseAccountWithAddress(sdk.AccAddress(pub.Address()))})
+				require.NoError(t, err)
+				p := pqctypes.DefaultGenesisState()
+				p.Params.SlhVerificationGasFloor = floor
+				genesis[pqctypes.ModuleName] = a.AppCodec().MustMarshalJSON(p)
+				raw, err := json.Marshal(genesis)
+				require.NoError(t, err)
+				cp := tmtypes.DefaultConsensusParams().ToProto()
+				cp.Block.MaxGas = gas
+				response, err := a.InitChain(&abci.RequestInitChain{
+					ChainId: "policy-test", InitialHeight: 1, Time: time.Unix(1_700_000_000, 0),
+					ConsensusParams: &cp, AppStateBytes: raw,
+				})
+				if floor > 0 && gas == 0 {
+					require.ErrorContains(t, err, "SLH genesis capacity")
+					return
+				}
+				require.NoError(t, err)
+				require.Nil(t, response.ConsensusParams, "no application override of the supplied genesis consensus parameters")
+				require.Equal(t, cp, a.GetConsensusParams(a.NewContext(false)))
 			})
-			require.NoError(t, err)
-			require.Nil(t, response.ConsensusParams, "no application override of the supplied genesis consensus parameters")
-			require.Equal(t, cp, a.GetConsensusParams(a.NewContext(false)))
-		})
+		}
 	}
 }
 

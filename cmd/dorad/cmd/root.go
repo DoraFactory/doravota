@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -145,7 +146,7 @@ func initRootCmd(
 			app.DefaultNodeHome,
 			validatorAddressCodec,
 		),
-		genutilcli.ValidateGenesisCmd(app.ModuleBasics),
+		withPQCGenesisPreflight(genutilcli.ValidateGenesisCmd(app.ModuleBasics)),
 		AddGenesisAccountCmd(app.DefaultNodeHome),
 		tmcli.NewCompletionCmd(rootCmd, true),
 		debug.Cmd(),
@@ -230,9 +231,47 @@ func txCommand() *cobra.Command {
 func addModuleInitFlags(startCmd *cobra.Command) {
 }
 
+// A custom chain can start at any height. Operators can request fresh-chain
+// checks explicitly for high-start genesis, while ordinary exports stay valid.
+func withPQCGenesisPreflight(cmd *cobra.Command) *cobra.Command {
+	fresh := cmd.Flags().Bool("new-chain", false, "Apply fresh-chain PQC gas capacity checks even at a custom initial height")
+	validate := cmd.RunE
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		path := server.GetServerContextFromCmd(cmd).Config.GenesisFile()
+		if len(args) != 0 {
+			path = args[0]
+		}
+		gen, err := genutiltypes.AppGenesisFromFile(path)
+		if err != nil {
+			return err
+		}
+		if *fresh || gen.InitialHeight <= 1 {
+			if err := gen.ValidateAndComplete(); err != nil {
+				return err
+			}
+			var state app.GenesisState
+			if err := json.Unmarshal(gen.AppState, &state); err != nil {
+				return err
+			}
+			cp := gen.Consensus.Params.ToProto()
+			if err := state.ValidatePQCStartCapacity(client.GetClientContextFromCmd(cmd).Codec, &cp, storetypes.KVGasConfig()); err != nil {
+				return err
+			}
+		}
+		return validate(cmd, args)
+	}
+	return cmd
+}
+
 // genesisCommand builds genesis-related `simd genesis` command. Users may provide application specific commands as a parameter
 func genesisCommand(encodingConfig params.EncodingConfig, cmds ...*cobra.Command) *cobra.Command {
 	cmd := genutilcli.GenesisCoreCommand(encodingConfig.TxConfig, app.ModuleBasics, app.DefaultNodeHome)
+
+	for _, child := range cmd.Commands() {
+		if child.Name() == "validate" {
+			withPQCGenesisPreflight(child)
+		}
+	}
 
 	for _, subCmd := range cmds {
 		cmd.AddCommand(subCmd)

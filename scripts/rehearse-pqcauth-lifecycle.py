@@ -10,6 +10,7 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import socket
@@ -22,13 +23,13 @@ import urllib.request
 DEFAULT_RPC_PORT = 28657
 
 
-def rehearsal_ports(base, ephemeral_range=None, registration_simulation=False):
+def rehearsal_ports(base, ephemeral_range=None, registration_simulation=False, *, nodes=4):
     """Keep restart listeners out of the kernel's outgoing-port allocation pool."""
-    ports = [base + 100 * i + offset for i in range(4) for offset in (-1, 0)]
+    ports = [base + 100 * i + offset for i in range(nodes) for offset in (-1, 0)]
     if registration_simulation:
         ports.append(base + 1)
     if any(not 1024 <= port <= 65535 for port in ports):
-        raise ValueError("all four validators' RPC/P2P ports must be within 1024..65535")
+        raise ValueError("all nodes' RPC/P2P ports must be within 1024..65535")
     if ephemeral_range is not None:
         low, high = ephemeral_range
         if not 1 <= low <= high <= 65535:
@@ -55,6 +56,7 @@ class Rehearsal:
         self.root = Path(args.work_dir).resolve()
         self.base = args.rpc_port
         self.rounds = args.rounds
+        self.slh_upgrade = getattr(args, "slh_upgrade", False)
         self.chain = "pqc-isolated-" + self.root.name
         self.processes = {}
         self.logs = []
@@ -78,8 +80,8 @@ class Rehearsal:
         )
         return result
 
-    def cli(self, *args, node=0):
-        result = self.run(*args, node=node)
+    def cli(self, *args, node=0, stdin=None):
+        result = self.run(*args, node=node, stdin=stdin)
         if result.returncode:
             raise RuntimeError(f"{args[:3]}: {result.stderr[:2000]}")
         return result.stdout
@@ -163,7 +165,8 @@ class Rehearsal:
     def setup(self):
         ephemeral_path = Path("/proc/sys/net/ipv4/ip_local_port_range")
         ephemeral = tuple(map(int, ephemeral_path.read_text().split())) if ephemeral_path.exists() else None
-        ports = rehearsal_ports(self.base, ephemeral, registration_simulation=self.binary != self.candidate)
+        ports = rehearsal_ports(self.base, ephemeral, registration_simulation=self.binary != self.candidate,
+                                nodes=5 if self.slh_upgrade else 4)
         self.save("listener-ports", {"ports": ports, "kernel_ephemeral_range": ephemeral})
         check_listener_ports(ports)
         for i in range(4):
@@ -180,7 +183,7 @@ class Rehearsal:
         genesis_path = self.root / "node0/config/genesis.json"
         genesis = json.loads(genesis_path.read_text())
         params = genesis["app_state"]["pqcauth"]["params"]
-        params.update(recovery_delay_blocks="12")
+        params.update(recovery_delay_blocks="90" if self.slh_upgrade else "12")
         if self.binary != self.candidate:
             gov = genesis["app_state"]["gov"]["params"]
             gov.update(min_deposit=[{"denom": "peaka", "amount": "1"}], voting_period="18s", expedited_voting_period="6s")
@@ -199,6 +202,12 @@ class Rehearsal:
         self.cli("genesis", "collect-gentxs")
         for i in range(4):
             (self.root / f"node{i}/config/genesis.json").write_bytes(genesis_path.read_bytes())
+            if self.slh_upgrade:
+                app_config = self.root / f"node{i}/config/app.toml"
+                updated, count = re.subn(r"(?m)^snapshot-interval = [0-9]+$", "snapshot-interval = 5", app_config.read_text())
+                if count != 1:
+                    raise ValueError("could not configure validator snapshot interval")
+                app_config.write_text(updated)
             config = self.root / f"node{i}/config/config.toml"
             config.write_text(config.read_text().replace('timeout_commit = "5s"', 'timeout_commit = "1s"')
                               .replace("allow_duplicate_ip = false", "allow_duplicate_ip = true")
@@ -256,7 +265,7 @@ class Rehearsal:
                          "--policy-version", policy_version, "--network-id-base64", params["network_id"],
                          "--chain-id", self.chain, "--keyring-backend", "test"))
 
-    def bundle(self, label, factor, broadcast=True):
+    def bundle(self, label, factor, broadcast=True, password=None):
         unsigned = self.evidence / (label + "-unsigned.json")
         unsigned.write_text(self.cli("tx", "bank", "send", self.addresses["owner"],
                            self.addresses["recipient"], "7peaka", "--from", "owner", *self.tx_flags, "--generate-only"))
@@ -264,7 +273,8 @@ class Rehearsal:
         signed = self.evidence / (label + "-signed.json")
         self.cli("tx", "pqcauth", "prepare-bundle", unsigned, prepared, *self.bundle_flags)
         # No RPC is supplied to the offline signing step.
-        self.cli("tx", "pqcauth", "sign-bundle", prepared, factor, signed, "--keyring-backend", "test", "-y")
+        self.cli("tx", "pqcauth", "sign-bundle", prepared, factor, signed, "--keyring-backend", "test", "-y",
+                 *(["--encrypted-key-file"] if password else []), stdin=password)
         if broadcast:
             self.receipt(label, self.cli("tx", "pqcauth", "broadcast-bundle", signed, *self.bundle_flags))
         return signed
@@ -284,8 +294,9 @@ class Rehearsal:
         assert before - self.balance(self.addresses["owner"]) == 100000
 
     def upgrade_registered_account(self):
-        assert self.cli("version").strip() == "v1.1.1"
-        target = "v1.2.0"
+        source = "v1.2.0" if self.slh_upgrade else "v1.1.1"
+        assert self.cli("version").strip() == source
+        target = "pqcauth-slh-dsa-sha2-128s" if self.slh_upgrade else "v1.2.0"
         before = self.policy()
         keys = [self.query("pqcauth", "key", self.addresses["owner"], str(i)) for i in (1, 2)]
         height = self.height() + 50
@@ -326,14 +337,15 @@ class Rehearsal:
         for i in list(self.processes):
             self.stop(i)
         self.binary = self.candidate
-        assert self.cli("version").strip() == target
+        if not self.slh_upgrade:
+            assert self.cli("version").strip() == target
         for i in range(4):
             self.start(i, registration_simulation=i == 0)
         self.wait(lambda: self.height() >= height + 2)
         self.agreement("upgrade-agreement")
         assert self.policy() == before
         assert keys == [self.query("pqcauth", "key", self.addresses["owner"], str(i)) for i in (1, 2)]
-        self.save("upgrade-result", {"height": height, "from": "v1.1.1", "to": target,
+        self.save("upgrade-result", {"height": height, "from": source, "to": target,
                   "premature_start_rejected": True, "registered_policy_and_keys_preserved": True,
                   "candidate_sha256": hashlib.sha256(self.binary.read_bytes()).hexdigest()})
 
@@ -369,6 +381,91 @@ class Rehearsal:
         self.save("registration-cli", {"generate_only": True, "dry_run": True, "cancel_exit": cancelled.returncode,
                   "rejected_exit": rejected.returncode, "check_tx_code": response["code"], "codespace": response["codespace"],
                   "account_unchanged_before_broadcast": True, "registration_txhash": receipt["txhash"], "active_policy": policy})
+
+    def rehearse_slh_upgrade(self):
+        owner = self.addresses["owner"]
+        p = self.proof("factor0", 1, "signing", "register-signing", 0)
+        r = self.proof("recovery0", 2, "recovery", "register-recovery", 0)
+        self.tx("register-legacy", "pqcauth", "register-key", "1", p["public_key_base64"], p["proof_base64"],
+                "--recovery-public-key-base64", r["public_key_base64"], "--recovery-proof-base64", r["proof_base64"])
+        self.activated("current_signing_key_id", 1)
+        p = self.proof("factor1", 3, "signing", "recover-signing", self.policy()["policy_version"])
+        self.tx("recover-before-upgrade", "pqcauth", "recover-key", "2", "3", p["public_key_base64"],
+                p["proof_base64"], "--recovery-key", "recovery0")
+        pending = self.policy()
+        effective = int(pending["pending_effective_height"])
+        self.upgrade_registered_account()
+        params = self.query("pqcauth", "params")["params"]
+        assert int(params["slh_verification_gas_floor"]) > 0
+        assert self.height() < effective
+        self.activated("current_signing_key_id", 3)
+        for h, expected in [(effective - 1, 1), (effective, 3)]:
+            historical = self.query("pqcauth", "account", owner, "--height", str(h))
+            assert int(historical["active_signing_key"]["key_id"]) == expected
+        self.reject("retired-legacy-factor", ["tx", "pqcauth", "set-protection", "true", "--pqc-key", "factor0",
+                    "--from", "owner", *self.tx_flags], "does not match")
+        self.bundle("legacy-replacement-transfer", "factor1")
+
+        # Synthetic key restricted to this rehearsal. Pass its password on stdin.
+        password = os.urandom(24).hex() + "\n"
+        factor = self.root / "slh-signing.key"
+        binding = ["--network-id-base64", params["network_id"], "--chain-id", self.chain]
+        public = json.loads(self.cli("tx", "pqcauth", "factor-key", "generate", factor, owner,
+                            "signing", "--algorithm", "SLH-DSA-SHA2-128s", *binding, stdin=password * 2))
+        proof = json.loads(self.cli("tx", "pqcauth", "create-key-proof", factor, owner, "4", "signing",
+                           "rotate-signing", "--policy-version", self.policy()["policy_version"],
+                           "--encrypted-key-file", *binding, stdin=password))
+        assert public["public_key_sha256"] == proof["public_key_sha256"]
+        self.tx("switch-to-slh", "pqcauth", "rotate-key", "4", proof["public_key_base64"], proof["proof_base64"],
+                "--new-algorithm", "SLH-DSA-SHA2-128s", "--pqc-key", "factor1")
+        self.activated("current_signing_key_id", 4)
+        self.bundle("slh-transfer", factor, password=password)
+        before = self.policy()
+        for i in list(self.processes):
+            self.stop(i)
+        for i in range(4):
+            self.start(i)
+        self.ready()
+        assert self.policy() == before
+        self.bundle("slh-after-restart", factor, password=password)
+        self.agreement("slh-restart-agreement")
+        self.sync_slh_observer()
+
+    def sync_slh_observer(self):
+        # A fifth, empty, non-voting node must restore from a served snapshot.
+        floor_height = self.height()
+        self.wait(lambda: self.height() >= floor_height + 10)
+        height = self.height() - 2
+        trust_hash = self.rpc(f"block?height={height}")["block_id"]["hash"]
+        self.cli("init", "snapshot-observer", "--chain-id", self.chain, "--default-denom", "peaka", node=4)
+        config = self.root / "node4/config"
+        (config / "genesis.json").write_bytes((self.root / "node0/config/genesis.json").read_bytes())
+        path = config / "config.toml"
+        text = path.read_text().replace("allow_duplicate_ip = false", "allow_duplicate_ip = true").replace("addr_book_strict = true", "addr_book_strict = false")
+        start = text.index("[statesync]")
+        end = text.index("\n[", start + 1)
+        section = text[start:end]
+        for field, value in {
+            "enable": "true", "rpc_servers": f'"http://127.0.0.1:{self.base},http://127.0.0.1:{self.base+100}"',
+            "trust_height": str(height), "trust_hash": f'"{trust_hash}"', "discovery_time": '"5s"',
+        }.items():
+            section, count = re.subn(rf"(?m)^{field} = .*?$", f"{field} = {value}", section)
+            if count != 1:
+                raise ValueError(f"could not configure state sync field {field}")
+        path.write_text(text[:start] + section + text[end:])
+        self.start(4)
+        log = Path(self.logs[-1].name)
+        self.wait(lambda: "Snapshot restored" in log.read_text(), seconds=180)
+        agreed = self.height()
+        self.wait(lambda: int(self.rpc("status", 4)["sync_info"]["latest_block_height"]) > agreed)
+        reference = self.rpc(f"block?height={agreed+1}")["block"]["header"]["app_hash"]
+        assert self.rpc(f"block?height={agreed+1}", 4)["block"]["header"]["app_hash"] == reference
+        query = ["query", "pqcauth", "account", self.addresses["owner"], "--height", str(agreed), "--output", "json"]
+        observed = json.loads(self.cli(*query, "--node", f"tcp://127.0.0.1:{self.base+400}", node=4))
+        assert observed == json.loads(self.cli(*query, "--node", self.endpoint))
+        assert int(observed["active_signing_key"]["key_id"]) == 4
+        self.save("slh-state-sync", {"trusted_height": height, "trusted_hash": trust_hash,
+                                     "state_height": agreed, "app_hash": reference, "account": observed})
 
     def lifecycle(self):
         self.tx("pre-enrollment-authz", "authz", "grant", self.addresses["recipient"],
@@ -515,6 +612,10 @@ class Rehearsal:
                 self.start(i)
             self.ready()
             self.agreement("initial-agreement")
+            if self.slh_upgrade:
+                self.rehearse_slh_upgrade()
+                self.save("result", {"status": "PASS", "records": self.records})
+                return
             balance_before = self.recipient_balance()
             self.lifecycle()
             self.load()
@@ -545,11 +646,14 @@ if __name__ == "__main__":
         signal.signal(signum, interrupted)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True)
-    parser.add_argument("--upgrade-from", help="start with the released v1.1.1 binary and switch at the approved v1.2.0 height")
+    parser.add_argument("--upgrade-from", help="previous dorad binary: v1.2.0 for --slh-upgrade, v1.1.1 for the legacy rehearsal")
+    parser.add_argument("--slh-upgrade", action="store_true", help="rehearse v1.2.0 to SLH with a pending recovery")
     parser.add_argument("--work-dir", required=True, help="new directory; existing runs are never overwritten")
     parser.add_argument("--rpc-port", type=int, default=DEFAULT_RPC_PORT)
     parser.add_argument("--rounds", type=int, default=8)
     args = parser.parse_args()
+    if args.slh_upgrade and not args.upgrade_from:
+        parser.error("--slh-upgrade requires --upgrade-from pointing to v1.2.0")
     if not 1025 <= args.rpc_port <= 65000 or not 4 <= args.rounds <= 100:
         parser.error("rpc-port must be 1025..65000; rounds must be 4..100")
     Rehearsal(args).execute()

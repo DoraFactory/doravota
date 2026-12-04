@@ -793,6 +793,13 @@ func (app *App) InitChainer(ctx sdk.Context, req *abci.RequestInitChain) (*abci.
 	if raw := genesisState[pqcauthtypes.ModuleName]; len(raw) == 0 || string(raw) == "null" {
 		return nil, fmt.Errorf("missing pqcauth genesis")
 	}
+	// Normal exports restart at their original height. Do not retroactively
+	// apply a fresh-chain capacity requirement to a restored network.
+	if req.InitialHeight <= 1 {
+		if err := genesisState.ValidatePQCStartCapacity(app.appCodec, req.ConsensusParams, ctx.KVGasConfig()); err != nil {
+			return nil, err
+		}
+	}
 	versions := app.mm.GetVersionMap()
 	versions[wasmarchive.GenesisKey] = 1
 	if err := app.UpgradeKeeper.SetModuleVersionMap(ctx, versions); err != nil {
