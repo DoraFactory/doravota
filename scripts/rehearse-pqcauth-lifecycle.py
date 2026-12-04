@@ -417,7 +417,7 @@ class Rehearsal:
                            "--encrypted-key-file", *binding, stdin=password))
         assert public["public_key_sha256"] == proof["public_key_sha256"]
         self.tx("switch-to-slh", "pqcauth", "rotate-key", "4", proof["public_key_base64"], proof["proof_base64"],
-                "--new-algorithm", "SLH-DSA-SHA2-128s", "--pqc-key", "factor1")
+                "--new-algorithm", "SLH-DSA-SHA2-128s", "--pqc-key", "factor1", "--acknowledge-independent-factors")
         self.activated("current_signing_key_id", 4)
         self.bundle("slh-transfer", factor, password=password)
         before = self.policy()

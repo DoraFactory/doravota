@@ -70,10 +70,31 @@ func (s keyringSigner) Sign(ctx context.Context, msg, domain []byte) ([]byte, er
 	return sig, nil
 }
 
-// CheckFactorIndependence catches the known same-derived-key coupling only.
-// A false checked result means no local secp256k1 private key was available;
-// it must never be presented as proof of mnemonic independence.
-func CheckFactorIndependence(keys keyring.Keyring, owner string, factors ...[]byte) (checked bool, err error) {
+// CheckFactorIndependence retains the ML-DSA-65 keyring check for existing callers.
+func CheckFactorIndependence(keys keyring.Keyring, owner string, factors ...[]byte) (bool, error) {
+	return CheckFactorIndependenceForAlgorithm(keys, owner, types.Algorithm_ALGORITHM_ML_DSA_65, factors...)
+}
+
+// CheckFactorIndependenceForAlgorithm reports whether the known SDK derivation
+// from the local owner key was checked. An SLH public key carries no evidence
+// of its generation source.
+func CheckFactorIndependenceForAlgorithm(keys keyring.Keyring, owner string, algorithm types.Algorithm, factors ...[]byte) (checked bool, err error) {
+	ca, err := types.CryptoAlgorithm(algorithm)
+	if err != nil {
+		return false, err
+	}
+	size, _, err := pqccrypto.Sizes(ca)
+	if err != nil {
+		return false, err
+	}
+	for _, publicKey := range factors {
+		if len(publicKey) != size {
+			return false, fmt.Errorf("%w: %s public key length %d, want %d", types.ErrInvalidKey, algorithm, len(publicKey), size)
+		}
+	}
+	if len(factors) == 0 || algorithm != types.Algorithm_ALGORITHM_ML_DSA_65 {
+		return false, nil
+	}
 	if keys == nil || owner == "" {
 		return false, nil
 	}

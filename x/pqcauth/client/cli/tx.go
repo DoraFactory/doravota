@@ -93,7 +93,10 @@ func registerKeyCommand() *cobra.Command {
 			if err := checkRegistrationFingerprints(command, publicKey, recoveryPublicKey); err != nil {
 				return err
 			}
-			if err := checkNewFactors(command, clientCtx, publicKey, recoveryPublicKey); err != nil {
+			if err := checkNewFactors(command, clientCtx,
+				newFactorKey{"signing", signAlg, publicKey},
+				newFactorKey{"recovery", recoveryAlg, recoveryPublicKey},
+			); err != nil {
 				return err
 			}
 			warnDelegationBoundary(command, clientCtx.GetFromAddress().String())
@@ -181,7 +184,7 @@ func rotateKeyCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := checkNewFactors(command, clientCtx, publicKey); err != nil {
+			if err := checkNewFactors(command, clientCtx, newFactorKey{"signing", newAlg, publicKey}); err != nil {
 				return err
 			}
 			privateKeyPath, _ := command.Flags().GetString(flagPQCPrivateKey)
@@ -224,7 +227,7 @@ func rotateRecoveryKeyCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := checkNewFactors(command, clientCtx, publicKey); err != nil {
+			if err := checkNewFactors(command, clientCtx, newFactorKey{"recovery", newAlg, publicKey}); err != nil {
 				return err
 			}
 			privateKeyPath, _ := command.Flags().GetString(flagPQCPrivateKey)
@@ -332,7 +335,7 @@ func recoverKeyCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := checkNewFactors(command, clientCtx, publicKey); err != nil {
+			if err := checkNewFactors(command, clientCtx, newFactorKey{"signing", newAlg, publicKey}); err != nil {
 				return err
 			}
 			warnDelegationBoundary(command, clientCtx.GetFromAddress().String())

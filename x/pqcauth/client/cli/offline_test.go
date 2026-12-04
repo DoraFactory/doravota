@@ -166,8 +166,8 @@ func TestSDKKeyringOfflineProofAndRegistrationGuard(t *testing.T) {
 		doc, err := types.MarshalKeyProofDocV1(types.KeyProofDocV1{FormatVersion: 1, NetworkId: params.NetworkId, ChainId: "cli-keyring", Owner: ctx.GetFromAddress().String(), ProposedKeyId: 1, Algorithm: types.Algorithm_ALGORITHM_ML_DSA_65, PublicKey: pub.Bytes(), Role: role, Purpose: purpose})
 		require.NoError(t, err)
 		require.NoError(t, pqccrypto.Verify(pqccrypto.AlgorithmMLDSA65, pub.Bytes(), doc, []byte(types.RegisterProofContext), signature))
-		require.NoError(t, checkNewFactors(cmd, ctx, pub.Bytes()))
-		require.ErrorContains(t, checkNewFactors(cmd, ctx, coupledPub.Bytes()), "unsafe PQC factor")
+		require.NoError(t, checkNewFactors(cmd, ctx, newFactorKey{name, types.Algorithm_ALGORITHM_ML_DSA_65, pub.Bytes()}))
+		require.ErrorContains(t, checkNewFactors(cmd, ctx, newFactorKey{name, types.Algorithm_ALGORITHM_ML_DSA_65, coupledPub.Bytes()}), "unsafe PQC factor")
 	}
 	// Prohibit accidentally falling back to the old keygen command.
 	_, _, err = GetTxCmd().Find([]string{"keygen"})

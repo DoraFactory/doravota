@@ -2,14 +2,16 @@ package client
 
 import (
 	"context"
+	"testing"
+
 	pqccrypto "github.com/DoraFactory/doravota/x/pqcauth/crypto"
+	"github.com/DoraFactory/doravota/x/pqcauth/types"
 	"github.com/cosmos/cosmos-sdk/codec"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	cryptocodec "github.com/cosmos/cosmos-sdk/crypto/codec"
 	"github.com/cosmos/cosmos-sdk/crypto/hd"
 	"github.com/cosmos/cosmos-sdk/crypto/keyring"
 	"github.com/stretchr/testify/require"
-	"testing"
 )
 
 func TestSDKKeyringFactorSigningRecoveryAndReuseGuard(t *testing.T) {
@@ -66,4 +68,21 @@ func TestSDKKeyringFactorSigningRecoveryAndReuseGuard(t *testing.T) {
 	checked, err = CheckFactorIndependence(restored, "watch", pub)
 	require.NoError(t, err)
 	require.False(t, checked)
+}
+
+func TestFactorIndependenceAlgorithmBoundary(t *testing.T) {
+	slh := types.Algorithm_ALGORITHM_SLH_DSA_SHA2_128S
+	pub := make([]byte, 32)
+	reg := codectypes.NewInterfaceRegistry()
+	cryptocodec.RegisterInterfaces(reg)
+	keys := keyring.NewInMemory(codec.NewProtoCodec(reg))
+	checked, err := CheckFactorIndependenceForAlgorithm(keys, "unavailable", slh, pub)
+	require.NoError(t, err)
+	require.False(t, checked)
+	_, err = CheckFactorIndependence(keys, "unavailable", pub)
+	require.ErrorIs(t, err, types.ErrInvalidKey)
+	_, err = CheckFactorIndependenceForAlgorithm(keys, "unavailable", slh, pub[:31])
+	require.ErrorIs(t, err, types.ErrInvalidKey)
+	_, err = CheckFactorIndependenceForAlgorithm(keys, "unavailable", types.Algorithm(99), pub)
+	require.ErrorIs(t, err, types.ErrUnsupportedAlgorithm)
 }
