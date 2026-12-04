@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -50,6 +49,9 @@ func generateOrBroadcastRecoveryTx(
 ) error {
 	ctx, flagSet := command.Context(), command.Flags()
 	keyName, _ := flagSet.GetString(flagRecoveryKey)
+	if err := validateEncryptedSource(command, keyName, privateKeyPath); err != nil {
+		return err
+	}
 	if keyName != "" && privateKeyPath != "" {
 		return errors.New("keyring and legacy file options are mutually exclusive")
 	}
@@ -148,7 +150,7 @@ func generateOrBroadcastRecoveryTx(
 		return printRecoveryBundleResult(output, "prepared", bundleOutput, summary)
 	}
 
-	signer, cleanup, err := selectedSigner(clientCtx, keyName, privateKeyPath)
+	signer, cleanup, err := commandSigner(command, clientCtx, keyName, privateKeyPath)
 	if err != nil {
 		return err
 	}
@@ -181,7 +183,7 @@ func generateOrBroadcastRecoveryTx(
 		}
 		ok, err := input.GetConfirmation(
 			"confirm transaction-bound recovery before classical signing and broadcast",
-			bufio.NewReader(command.InOrStdin()),
+			commandReader(command),
 			command.ErrOrStderr(),
 		)
 		if err != nil {
@@ -247,8 +249,8 @@ func signRecoveryBundleCommand() *cobra.Command {
 				}
 				printRecoveryBundleReview(command.ErrOrStderr(), summary, transactionJSON)
 				ok, err := input.GetConfirmation(
-					"confirm recovery target key fingerprint and transaction before offline ML-DSA signing",
-					bufio.NewReader(command.InOrStdin()),
+					"confirm recovery target key fingerprint and transaction before offline PQC signing",
+					commandReader(command),
 					command.ErrOrStderr(),
 				)
 				if err != nil {
@@ -391,7 +393,7 @@ func broadcastRecoveryBundleCommand() *cobra.Command {
 				}
 				ok, err := input.GetConfirmation(
 					"confirm revalidated recovery transaction before classical signing and broadcast",
-					bufio.NewReader(command.InOrStdin()),
+					commandReader(command),
 					command.ErrOrStderr(),
 				)
 				if err != nil {
@@ -450,13 +452,14 @@ func printRecoveryBundleReview(
 ) {
 	_, _ = fmt.Fprintf(
 		writer,
-		"chain_id: %s\nnetwork_id_base64: %s\nowner: %s\naccount_number: %d\nsequence: %d\nrecovery_key_id: %d\nproposed_signing_key_id: %d\nproposed_algorithm: %s\nproposed_public_key_sha256: %s\npolicy_version: %d\nrecovery_delay_blocks: %d\ntx_sha256: %s\nsign_doc_sha256: %s\ntransaction_json:\n%s\n",
+		"chain_id: %s\nnetwork_id_base64: %s\nowner: %s\naccount_number: %d\nsequence: %d\nrecovery_key_id: %d\nrecovery_algorithm: %s\nproposed_signing_key_id: %d\nproposed_algorithm: %s\nproposed_public_key_sha256: %s\npolicy_version: %d\nrecovery_delay_blocks: %d\ntx_sha256: %s\nsign_doc_sha256: %s\ntransaction_json:\n%s\n",
 		summary.ChainID,
 		base64.StdEncoding.EncodeToString(summary.NetworkID),
 		summary.Owner,
 		summary.AccountNumber,
 		summary.Sequence,
 		summary.RecoveryKeyID,
+		algorithmName(summary.RecoveryAlgorithm),
 		summary.ProposedSigningKeyID,
 		summary.ProposedAlgorithm.String(),
 		summary.ProposedPublicKeySHA256,

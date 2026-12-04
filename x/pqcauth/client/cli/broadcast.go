@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +23,9 @@ func generateOrBroadcastProtectedTx(
 ) error {
 	flagSet := command.Flags()
 	keyName, _ := flagSet.GetString(flagPQCKey)
+	if err := validateEncryptedSource(command, keyName, privateKeyPath); err != nil {
+		return err
+	}
 	if keyName != "" && privateKeyPath != "" {
 		return errors.New("keyring and legacy file options are mutually exclusive")
 	}
@@ -108,7 +110,7 @@ func generateOrBroadcastProtectedTx(
 		}
 		return printBundleResult(output, "prepared", bundleOutput, summary)
 	}
-	signer, cleanup, err := selectedSigner(clientCtx, keyName, privateKeyPath)
+	signer, cleanup, err := commandSigner(command, clientCtx, keyName, privateKeyPath)
 	if err != nil {
 		return err
 	}
@@ -170,7 +172,7 @@ func confirmSignAndBroadcast(command *cobra.Command, clientCtx client.Context, t
 		}
 		ok, err := input.GetConfirmation(
 			"confirm "+operation+" before classical signing and broadcast",
-			bufio.NewReader(command.InOrStdin()),
+			commandReader(command),
 			command.ErrOrStderr(),
 		)
 		if err != nil {

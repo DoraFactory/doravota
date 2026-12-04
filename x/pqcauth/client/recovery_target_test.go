@@ -77,5 +77,5 @@ func TestRecoverySigningTargetRejectsInternallyConsistentSubstitution(t *testing
 	require.Error(t, err)
 	wrongAlgorithm := honestSummary
 	wrongAlgorithm.ProposedAlgorithm = types.Algorithm(99)
-	require.ErrorContains(t, ValidateRecoverySigningTarget(wrongAlgorithm, honestSummary.ProposedPublicKeySHA256), "ML-DSA-65")
+	require.ErrorIs(t, ValidateRecoverySigningTarget(wrongAlgorithm, honestSummary.ProposedPublicKeySHA256), types.ErrUnsupportedAlgorithm)
 }

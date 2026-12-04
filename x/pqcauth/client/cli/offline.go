@@ -84,7 +84,7 @@ func createKeyProofCommand() *cobra.Command {
 				ChainId:              chainID,
 				Owner:                args[1],
 				ProposedKeyId:        keyID,
-				Algorithm:            types.Algorithm_ALGORITHM_ML_DSA_65,
+				Algorithm:            signer.Algorithm(),
 				PublicKey:            publicKey,
 				Role:                 role,
 				Purpose:              args[4],
@@ -98,7 +98,7 @@ func createKeyProofCommand() *cobra.Command {
 				return err
 			}
 			return json.NewEncoder(command.OutOrStdout()).Encode(encodedKeyOutput{
-				Algorithm:       "ML-DSA-65",
+				Algorithm:       algorithmName(signer.Algorithm()),
 				PublicKey:       base64.StdEncoding.EncodeToString(publicKey),
 				PublicKeySHA256: pqcauthclient.PublicKeySHA256(publicKey),
 				Proof:           base64.StdEncoding.EncodeToString(proof),

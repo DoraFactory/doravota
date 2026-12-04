@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -151,8 +150,8 @@ func signBundleCommand() *cobra.Command {
 				}
 				printBundleReview(command.ErrOrStderr(), summary, transactionJSON)
 				ok, err := input.GetConfirmation(
-					"confirm transaction intent and any new key fingerprint before offline ML-DSA signing",
-					bufio.NewReader(command.InOrStdin()),
+					"confirm transaction intent and any new key fingerprint before offline PQC signing",
+					commandReader(command),
 					command.ErrOrStderr(),
 				)
 				if err != nil {
@@ -249,7 +248,7 @@ func broadcastBundleCommand() *cobra.Command {
 				}
 				ok, err := input.GetConfirmation(
 					"confirm revalidated protected transaction before classical signing and broadcast",
-					bufio.NewReader(command.InOrStdin()),
+					commandReader(command),
 					command.ErrOrStderr(),
 				)
 				if err != nil {
@@ -397,13 +396,14 @@ func printBundleReview(
 	}
 	_, _ = fmt.Fprintf(
 		writer,
-		"chain_id: %s\nnetwork_id_base64: %s\nsigner: %s\naccount_number: %d\nsequence: %d\nkey_id: %d\npolicy_version: %d\ntx_sha256: %s\nsign_doc_sha256: %s\ntransaction_json:\n%s\n",
+		"chain_id: %s\nnetwork_id_base64: %s\nsigner: %s\naccount_number: %d\nsequence: %d\nkey_id: %d\nsigning_algorithm: %s\npolicy_version: %d\ntx_sha256: %s\nsign_doc_sha256: %s\ntransaction_json:\n%s\n",
 		summary.ChainID,
 		base64.StdEncoding.EncodeToString(summary.NetworkID),
 		summary.Signer,
 		summary.AccountNumber,
 		summary.Sequence,
 		summary.KeyID,
+		algorithmName(summary.Algorithm),
 		summary.PolicyVersion,
 		hex.EncodeToString(summary.TxSHA256),
 		hex.EncodeToString(summary.SignDocSHA256),

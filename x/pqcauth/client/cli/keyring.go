@@ -55,6 +55,13 @@ func selectedSigner(ctx client.Context, keyName, legacyPath string) (pqcauthclie
 	return nil, func() {}, fmt.Errorf("an ML-DSA keyring key is required")
 }
 func offlineSigner(cmd *cobra.Command, name string) (pqcauthclient.PQCSigner, func(), error) {
+	encrypted, _ := cmd.Flags().GetBool(flagEncryptedKeyFile)
+	if encrypted {
+		if legacy, _ := cmd.Flags().GetBool(flagLegacyKeyFile); legacy {
+			return nil, nil, fmt.Errorf("conflicting key file formats")
+		}
+		return openFactorSigner(cmd, name)
+	}
 	ctx, err := client.GetClientQueryContext(cmd)
 	if err != nil {
 		return nil, func() {}, err
@@ -66,6 +73,7 @@ func offlineSigner(cmd *cobra.Command, name string) (pqcauthclient.PQCSigner, fu
 	return selectedSigner(ctx, name, "")
 }
 func addOfflineKeyFlags(cmd *cobra.Command) {
+	addEncryptedKeyFlag(cmd)
 	cmd.Flags().Bool(flagLegacyKeyFile, false, "Interpret the key argument as an old raw private-key file (recovery compatibility only)")
 	cmd.Flags().String(flags.FlagKeyringBackend, "os", "Keyring backend")
 	cmd.Flags().String(flags.FlagKeyringDir, "", "Keyring directory")
@@ -87,4 +95,26 @@ func checkNewFactors(cmd *cobra.Command, ctx client.Context, publicKeys ...[]byt
 	}
 	cmd.PrintErrln("Use separate dedicated mnemonics for PQC signing and recovery. This local check cannot detect reuse with other wallets or derivation paths.")
 	return nil
+}
+
+const flagEncryptedKeyFile = "encrypted-key-file"
+
+func addEncryptedKeyFlag(cmd *cobra.Command) {
+	cmd.Flags().Bool(flagEncryptedKeyFile, false, "Use a password-encrypted PQCAuth factor file as the signing key")
+}
+
+func validateEncryptedSource(cmd *cobra.Command, keyName, legacyPath string) error {
+	encrypted, _ := cmd.Flags().GetBool(flagEncryptedKeyFile)
+	if encrypted && (keyName == "" || legacyPath != "") {
+		return fmt.Errorf("--%s requires a key path via --pqc-key or --recovery-key and cannot use a legacy key file", flagEncryptedKeyFile)
+	}
+	return nil
+}
+
+func commandSigner(cmd *cobra.Command, ctx client.Context, keyName, legacyPath string) (pqcauthclient.PQCSigner, func(), error) {
+	encrypted, _ := cmd.Flags().GetBool(flagEncryptedKeyFile)
+	if encrypted {
+		return openFactorSigner(cmd, keyName)
+	}
+	return selectedSigner(ctx, keyName, legacyPath)
 }

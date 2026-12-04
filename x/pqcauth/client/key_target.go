@@ -49,14 +49,14 @@ func bundleKeyChange(tx sdk.Tx) (*BundleKeyChange, error) {
 	return change, nil
 }
 
-// ValidateExpectedPublicKey compares an ML-DSA key fingerprint with an independently supplied digest.
+// ValidateExpectedPublicKey compares a PQC key fingerprint with an independently supplied digest.
 func ValidateExpectedPublicKey(algorithm types.Algorithm, actualSHA256, expectedSHA256 string) error {
 	expected, err := hex.DecodeString(expectedSHA256)
 	if err != nil || len(expected) != sha256.Size {
 		return fmt.Errorf("expected new key fingerprint must be a full 64-character SHA-256 hex value")
 	}
-	if algorithm != types.Algorithm_ALGORITHM_ML_DSA_65 {
-		return fmt.Errorf("expected new key must use ML-DSA-65")
+	if !types.SupportedAlgorithm(algorithm) {
+		return fmt.Errorf("%w: %d", types.ErrUnsupportedAlgorithm, algorithm)
 	}
 	actual, err := hex.DecodeString(actualSHA256)
 	if err != nil || len(actual) != sha256.Size || !constantTimeBytesEqual(actual, expected) {

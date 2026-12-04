@@ -87,6 +87,9 @@ func PrepareRecoverySignBundle(
 	if err != nil {
 		return nil, RecoverySignBundleSummary{}, err
 	}
+	if err := checkSigningAlgorithms(params, recoveryKey.Algorithm, []sdk.Msg{message}); err != nil {
+		return nil, RecoverySignBundleSummary{}, err
+	}
 	if err := validateRecoveryPlaceholder(message, recoveryKey.Algorithm); err != nil {
 		return nil, RecoverySignBundleSummary{}, err
 	}
@@ -298,6 +301,9 @@ func AttachRecoverySignBundle(
 		message.RecoveryKeyId,
 	)
 	if err != nil {
+		return nil, RecoverySignBundleSummary{}, err
+	}
+	if err := checkSigningAlgorithms(params, recoveryKey.Algorithm, []sdk.Msg{message}); err != nil {
 		return nil, RecoverySignBundleSummary{}, err
 	}
 	if policy.PolicyVersion != summary.PolicyVersion ||

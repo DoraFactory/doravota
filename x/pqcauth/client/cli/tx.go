@@ -32,6 +32,7 @@ func GetTxCmd() *cobra.Command {
 		RunE:                       client.ValidateCmd,
 	}
 	command.AddCommand(
+		factorKeyCommand(),
 		createKeyProofCommand(),
 		prepareBundleCommand(),
 		signBundleCommand(),
@@ -52,8 +53,8 @@ func GetTxCmd() *cobra.Command {
 func registerKeyCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "register-key [expected-key-id] [public-key-base64] [proof-base64]",
-		Short: "Register distinct ML-DSA-65 signing and recovery keys at H+1",
-		Long:  "Register distinct ML-DSA-65 signing and recovery keys at H+1. Requires DIRECT signing and a backend supporting protected PQC transactions; the current SDK Ledger backend is unsupported.\n\nPQCAuth protects your directly signed transactions and key management. Existing Authz and Feegrant authorizations remain valid; review and revoke unwanted delegations separately.",
+		Short: "Register distinct PQC signing and recovery keys at H+1",
+		Long:  "Register distinct PQC signing and recovery keys at H+1. Requires DIRECT signing and a backend supporting protected PQC transactions; the current SDK Ledger backend is unsupported.\n\nPQCAuth protects your directly signed transactions and key management. Existing Authz and Feegrant authorizations remain valid; review and revoke unwanted delegations separately.",
 		Args:  cobra.ExactArgs(3),
 		RunE: func(command *cobra.Command, args []string) error {
 			clientCtx, err := client.GetClientTxContext(command)
@@ -81,6 +82,14 @@ func registerKeyCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			signAlg, err := algorithmFlag(command, "signing-algorithm")
+			if err != nil {
+				return err
+			}
+			recoveryAlg, err := algorithmFlag(command, "recovery-algorithm")
+			if err != nil {
+				return err
+			}
 			if err := checkRegistrationFingerprints(command, publicKey, recoveryPublicKey); err != nil {
 				return err
 			}
@@ -91,21 +100,35 @@ func registerKeyCommand() *cobra.Command {
 			message := &types.MsgRegisterKey{
 				Owner:                clientCtx.GetFromAddress().String(),
 				ExpectedSigningKeyId: keyID,
-				SigningAlgorithm:     types.Algorithm_ALGORITHM_ML_DSA_65,
+				SigningAlgorithm:     signAlg,
 				SigningPublicKey:     publicKey,
 				SigningKeyProof:      proof,
 				SelfEnforce:          selfEnforce,
-				RecoveryAlgorithm:    types.Algorithm_ALGORITHM_ML_DSA_65,
+				RecoveryAlgorithm:    recoveryAlg,
 				RecoveryPublicKey:    recoveryPublicKey,
 				RecoveryKeyProof:     recoveryProof,
+			}
+			if err := message.ValidateBasic(); err != nil {
+				return err
+			}
+			if !clientCtx.GenerateOnly && !clientCtx.Offline && (signAlg == types.Algorithm_ALGORITHM_SLH_DSA_SHA2_128S || recoveryAlg == types.Algorithm_ALGORITHM_SLH_DSA_SHA2_128S) {
+				response, err := types.NewQueryClient(clientCtx).Params(command.Context(), &types.QueryParamsRequest{})
+				if err != nil {
+					return err
+				}
+				if !response.Params.IsAlgorithmAllowed(signAlg) || !response.Params.IsAlgorithmAllowed(recoveryAlg) {
+					return fmt.Errorf("SLH-DSA-SHA2-128s is not enabled on this chain")
+				}
 			}
 			return generateOrBroadcastRegistration(command, clientCtx, message)
 		},
 	}
+	addAlgorithmFlag(command, "signing-algorithm")
+	addAlgorithmFlag(command, "recovery-algorithm")
 	command.Flags().String("expect-signing-key-sha256", "", "expected signing public key SHA-256 from a trusted device")
 	command.Flags().String("expect-recovery-key-sha256", "", "expected recovery public key SHA-256 from a trusted device")
 	command.Flags().Bool(flagSelfEnforce, true, "require PQC authorization after activation")
-	command.Flags().String(flagRecoveryPublicKey, "", "required ML-DSA-65 recovery public key in base64")
+	command.Flags().String(flagRecoveryPublicKey, "", "required PQC recovery public key in base64")
 	command.Flags().String(flagRecoveryProof, "", "required recovery key proof in base64; binds expected-key-id+1")
 	flags.AddTxFlagsToCmd(command)
 	addFactorIndependenceFlag(command)
@@ -127,7 +150,11 @@ func checkRegistrationFingerprints(cmd *cobra.Command, signingKey, recoveryKey [
 			if err != nil {
 				return err
 			}
-			if err := pqcclient.ValidateExpectedPublicKey(types.Algorithm_ALGORITHM_ML_DSA_65, fingerprint, expected); err != nil {
+			algorithm, err := algorithmFlag(cmd, target.role+"-algorithm")
+			if err != nil {
+				return err
+			}
+			if err := pqcclient.ValidateExpectedPublicKey(algorithm, fingerprint, expected); err != nil {
 				return fmt.Errorf("--%s: %w", flag, err)
 			}
 		}
@@ -138,7 +165,7 @@ func checkRegistrationFingerprints(cmd *cobra.Command, signingKey, recoveryKey [
 func rotateKeyCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "rotate-key [expected-new-key-id] [new-public-key-base64] [new-proof-base64]",
-		Short: "Rotate the active ML-DSA-65 signing key at H+1",
+		Short: "Rotate the active PQC signing key at H+1",
 		Long:  "Authorize replacement with the current signing key and the owner account key. The new signing key becomes active in the block after inclusion. Use fresh key material: a new key ID does not make a previously used, revoked or compromised public key safe again. Historical public-key reuse is not prohibited by consensus.",
 		Args:  cobra.ExactArgs(3),
 		RunE: func(command *cobra.Command, args []string) error {
@@ -147,6 +174,10 @@ func rotateKeyCommand() *cobra.Command {
 				return err
 			}
 			keyID, publicKey, proof, err := parseKeyMaterial(args)
+			if err != nil {
+				return err
+			}
+			newAlg, err := algorithmFlag(command, "new-algorithm")
 			if err != nil {
 				return err
 			}
@@ -161,7 +192,7 @@ func rotateKeyCommand() *cobra.Command {
 				&types.MsgRotateKey{
 					Owner:            clientCtx.GetFromAddress().String(),
 					ExpectedNewKeyId: keyID,
-					NewAlgorithm:     types.Algorithm_ALGORITHM_ML_DSA_65,
+					NewAlgorithm:     newAlg,
 					NewPublicKey:     publicKey,
 					NewKeyProof:      proof,
 				},
@@ -169,6 +200,7 @@ func rotateKeyCommand() *cobra.Command {
 		},
 	}
 	addProtectedTxFlags(command)
+	addAlgorithmFlag(command, "new-algorithm")
 	addFactorIndependenceFlag(command)
 	return command
 }
@@ -176,8 +208,8 @@ func rotateKeyCommand() *cobra.Command {
 func rotateRecoveryKeyCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "rotate-recovery-key [expected-new-key-id] [new-public-key-base64] [new-proof-base64]",
-		Short: "Rotate the offline ML-DSA-65 recovery key at H+1",
-		Long:  "Rotate the offline ML-DSA-65 recovery key at H+1. Use fresh key material: a new key ID does not make a previously used, revoked or compromised public key safe again. Historical public-key reuse is not prohibited by consensus.",
+		Short: "Rotate the offline PQC recovery key at H+1",
+		Long:  "Rotate the offline PQC recovery key at H+1. Use fresh key material: a new key ID does not make a previously used, revoked or compromised public key safe again. Historical public-key reuse is not prohibited by consensus.",
 		Args:  cobra.ExactArgs(3),
 		RunE: func(command *cobra.Command, args []string) error {
 			clientCtx, err := client.GetClientTxContext(command)
@@ -185,6 +217,10 @@ func rotateRecoveryKeyCommand() *cobra.Command {
 				return err
 			}
 			keyID, publicKey, proof, err := parseKeyMaterial(args)
+			if err != nil {
+				return err
+			}
+			newAlg, err := algorithmFlag(command, "new-algorithm")
 			if err != nil {
 				return err
 			}
@@ -199,7 +235,7 @@ func rotateRecoveryKeyCommand() *cobra.Command {
 				&types.MsgRotateRecoveryKey{
 					Owner:            clientCtx.GetFromAddress().String(),
 					ExpectedNewKeyId: keyID,
-					NewAlgorithm:     types.Algorithm_ALGORITHM_ML_DSA_65,
+					NewAlgorithm:     newAlg,
 					NewPublicKey:     publicKey,
 					NewKeyProof:      proof,
 				},
@@ -207,6 +243,7 @@ func rotateRecoveryKeyCommand() *cobra.Command {
 		},
 	}
 	addProtectedTxFlags(command)
+	addAlgorithmFlag(command, "new-algorithm")
 	addFactorIndependenceFlag(command)
 	return command
 }
@@ -276,7 +313,7 @@ func recoverKeyCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "recover-key [recovery-key-id] [expected-new-key-id] [new-public-key-base64] [new-proof-base64]",
 		Short: "Schedule a replacement signing key using the recovery key",
-		Long:  "Generate a new ML-DSA-65 signing key and create its recover-signing proof first. Use the registered recovery key and the owner account key to authorize the replacement. The new key becomes active after the on-chain recovery delay. Recovery does not revoke Authz or Feegrant delegations; review and revoke unwanted grants separately.",
+		Long:  "Generate a new PQC signing key and create its recover-signing proof first. Use the registered recovery key and the owner account key to authorize the replacement. The new key becomes active after the on-chain recovery delay. Recovery does not revoke Authz or Feegrant delegations; review and revoke unwanted grants separately.",
 		Args:  cobra.ExactArgs(4),
 		RunE: func(command *cobra.Command, args []string) error {
 			recoveryKeyID, err := strconv.ParseUint(args[0], 10, 64)
@@ -288,6 +325,10 @@ func recoverKeyCommand() *cobra.Command {
 				return err
 			}
 			clientCtx, err := client.GetClientTxContext(command)
+			if err != nil {
+				return err
+			}
+			newAlg, err := algorithmFlag(command, "new-algorithm")
 			if err != nil {
 				return err
 			}
@@ -304,14 +345,15 @@ func recoverKeyCommand() *cobra.Command {
 					Owner:                   clientCtx.GetFromAddress().String(),
 					RecoveryKeyId:           recoveryKeyID,
 					ExpectedNewSigningKeyId: newKeyID,
-					NewSigningAlgorithm:     types.Algorithm_ALGORITHM_ML_DSA_65,
+					NewSigningAlgorithm:     newAlg,
 					NewSigningPublicKey:     publicKey,
 					NewSigningKeyProof:      proof,
 				},
 			)
 		},
 	}
-	command.Flags().String(flagRecoveryKey, "", "Name of the offline recovery ML-DSA key in the SDK keyring")
+	addEncryptedKeyFlag(command)
+	command.Flags().String(flagRecoveryKey, "", "Recovery keyring name or, with --encrypted-key-file, the encrypted factor file")
 	command.Flags().String(
 		flagRecoveryPrivateKey,
 		"",
@@ -323,6 +365,7 @@ func recoverKeyCommand() *cobra.Command {
 		"write a transaction-bound recovery sign bundle for offline signing",
 	)
 	flags.AddTxFlagsToCmd(command)
+	addAlgorithmFlag(command, "new-algorithm")
 	addFactorIndependenceFlag(command)
 	return command
 }
@@ -363,7 +406,8 @@ func cancelRecoveryCommand() *cobra.Command {
 }
 
 func addProtectedTxFlags(command *cobra.Command) {
-	command.Flags().String(flagPQCKey, "", "Name of the active ML-DSA key in the SDK keyring")
+	addEncryptedKeyFlag(command)
+	command.Flags().String(flagPQCKey, "", "Signing keyring name or, with --encrypted-key-file, the encrypted factor file")
 	command.Flags().String(flagPQCPrivateKey, "", "Legacy recovery only: raw ML-DSA private-key file; prefer --pqc-key")
 	command.Flags().String(
 		flagPQCSignBundleOutput,

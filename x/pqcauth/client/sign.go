@@ -276,6 +276,9 @@ func preparePQCSignDoc(
 	}
 	key := accountResponse.ActiveSigningKey
 	policy := accountResponse.Policy
+	if err := checkSigningAlgorithms(paramsResponse.Params, key.Algorithm, builder.GetTx().GetMsgs()); err != nil {
+		return pqcSignPreparation{}, err
+	}
 	if paramsResponse.EffectiveEmergencyMode ==
 		types.EmergencyMode_EMERGENCY_MODE_PAUSE_PQC_TRANSACTIONS &&
 		!isRecoveryCancellation(builder.GetTx().GetMsgs(), signer.String()) {
@@ -404,5 +407,30 @@ func attachPQCSignature(
 	extensions = append(extensions, existing...)
 	extensions = append(extensions, extensionAny)
 	extendedBuilder.SetExtensionOptions(extensions...)
+	return nil
+}
+
+// Both the authorizer and a lifecycle operation's replacement key must be
+// available under the rules of the same chain snapshot.
+func checkSigningAlgorithms(params types.Params, active types.Algorithm, messages []sdk.Msg) error {
+	if !params.IsAlgorithmAllowed(active) {
+		return fmt.Errorf("%w: signing algorithm %d is not enabled on this chain", types.ErrUnsupportedAlgorithm, active)
+	}
+	for _, msg := range messages {
+		var proposed types.Algorithm
+		switch m := msg.(type) {
+		case *types.MsgRotateKey:
+			proposed = m.NewAlgorithm
+		case *types.MsgRotateRecoveryKey:
+			proposed = m.NewAlgorithm
+		case *types.MsgRecoverKey:
+			proposed = m.NewSigningAlgorithm
+		default:
+			continue
+		}
+		if !params.IsAlgorithmAllowed(proposed) {
+			return fmt.Errorf("%w: proposed algorithm %d is not enabled on this chain", types.ErrUnsupportedAlgorithm, proposed)
+		}
+	}
 	return nil
 }
