@@ -180,7 +180,8 @@ func (d VerifyPQCDecorator) AnteHandle(
 			requiredCount++
 		}
 		if required && !hasEntry && !substituted {
-			if params.EmergencyMode == types.EmergencyMode_EMERGENCY_MODE_PAUSE_PQC_TRANSACTIONS {
+			if params.EmergencyMode == types.EmergencyMode_EMERGENCY_MODE_PAUSE_PQC_TRANSACTIONS &&
+				!(simulate && isRecoveryEscape(tx)) {
 				return ctx, types.ErrEmergencyPause
 			}
 			if !simulate || !hasActiveKey {
@@ -190,11 +191,22 @@ func (d VerifyPQCDecorator) AnteHandle(
 					index,
 				)
 			}
-			price, err := params.VerificationGasFor(activeKey.Algorithm)
+			if len(entries) >= int(types.MaxPQCSigners) {
+				return ctx, types.ErrInvalidExtension.Wrap("too many PQC signer entries")
+			}
+			algorithm, err := types.CryptoAlgorithm(activeKey.Algorithm)
 			if err != nil {
 				return ctx, err
 			}
-			ctx.GasMeter().ConsumeGas(price, "simulated pqcauth signature verification")
+			_, signatureSize, err := pqccrypto.Sizes(algorithm)
+			if err != nil {
+				return ctx, err
+			}
+			entries[uint32(index)] = types.SignerPQCSignature{
+				SignerIndex: uint32(index), Signer: signer.String(),
+				KeyId: activeKey.KeyId, Algorithm: activeKey.Algorithm,
+				PolicyVersion: policy.PolicyVersion, Signature: make([]byte, signatureSize),
+			}
 		}
 	}
 
@@ -204,54 +216,62 @@ func (d VerifyPQCDecorator) AnteHandle(
 		}
 	}
 
-	preparedVerifications := make([]preparedPQCVerification, 0)
-	if found {
-		preparedVerifications = make(
-			[]preparedPQCVerification,
-			0,
-			len(extension.Signatures),
-		)
-		for _, entry := range extension.Signatures {
-			signer := signers[entry.SignerIndex]
-			if entry.Signer != signer.String() {
-				return ctx, errorsmod.Wrapf(
-					types.ErrInvalidExtension,
-					"signer address mismatch at index %d",
-					entry.SignerIndex,
-				)
+	authorizations := extension.GetSignatures()
+	if len(entries) > len(authorizations) {
+		// Only simulation inserts missing entries. Run the same subsequent
+		// account/key lookups and verification gas charges as a complete tx.
+		full := &types.ExtensionPQCAuth{FormatVersion: types.FormatVersionV1}
+		for index := range signers {
+			if entry, ok := entries[uint32(index)]; ok {
+				full.Signatures = append(full.Signatures, entry)
 			}
-			key, policy, active := d.keeper.GetActiveSigningKey(stateCtx, signer)
-			if !active {
-				return ctx, errorsmod.Wrapf(types.ErrKeyNotFound, "signer index %d", entry.SignerIndex)
-			}
-			if entry.KeyId != key.KeyId ||
-				entry.Algorithm != key.Algorithm ||
-				entry.PolicyVersion != policy.PolicyVersion {
-				return ctx, errorsmod.Wrapf(
-					types.ErrInvalidExtension,
-					"key or policy mismatch at signer index %d",
-					entry.SignerIndex,
-				)
-			}
-			price, err := params.VerificationGasFor(key.Algorithm)
-			if err != nil {
-				return ctx, err
-			}
-			account := d.accountKeeper.GetAccount(stateCtx, signer)
-			if account == nil {
-				return ctx, errorsmod.Wrapf(
-					types.ErrUnauthorized,
-					"account not found for signer index %d",
-					entry.SignerIndex,
-				)
-			}
-			preparedVerifications = append(preparedVerifications, preparedPQCVerification{
-				entry:           entry,
-				key:             key,
-				accountNumber:   account.GetAccountNumber(),
-				verificationGas: price,
-			})
 		}
+		if err := d.chargeMissingExtensionBytes(ctx, tx, extension, full); err != nil {
+			return ctx, err
+		}
+		authorizations = full.Signatures
+	}
+	preparedVerifications := make([]preparedPQCVerification, 0, len(authorizations))
+	for _, entry := range authorizations {
+		signer := signers[entry.SignerIndex]
+		if entry.Signer != signer.String() {
+			return ctx, errorsmod.Wrapf(
+				types.ErrInvalidExtension,
+				"signer address mismatch at index %d",
+				entry.SignerIndex,
+			)
+		}
+		key, policy, active := d.keeper.GetActiveSigningKey(stateCtx, signer)
+		if !active {
+			return ctx, errorsmod.Wrapf(types.ErrKeyNotFound, "signer index %d", entry.SignerIndex)
+		}
+		if entry.KeyId != key.KeyId ||
+			entry.Algorithm != key.Algorithm ||
+			entry.PolicyVersion != policy.PolicyVersion {
+			return ctx, errorsmod.Wrapf(
+				types.ErrInvalidExtension,
+				"key or policy mismatch at signer index %d",
+				entry.SignerIndex,
+			)
+		}
+		price, err := params.VerificationGasFor(key.Algorithm)
+		if err != nil {
+			return ctx, err
+		}
+		account := d.accountKeeper.GetAccount(stateCtx, signer)
+		if account == nil {
+			return ctx, errorsmod.Wrapf(
+				types.ErrUnauthorized,
+				"account not found for signer index %d",
+				entry.SignerIndex,
+			)
+		}
+		preparedVerifications = append(preparedVerifications, preparedPQCVerification{
+			entry:           entry,
+			key:             key,
+			accountNumber:   account.GetAccountNumber(),
+			verificationGas: price,
+		})
 	}
 
 	if simulate {
