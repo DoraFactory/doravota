@@ -16,6 +16,7 @@ import math
 import os
 from pathlib import Path
 from queue import SimpleQueue
+import re
 import select
 import socket
 import subprocess
@@ -46,7 +47,16 @@ def account_number(value):
 
 
 def block_time(block):
-    return datetime.datetime.fromisoformat(block["header"]["time"].replace("Z", "+00:00")).timestamp()
+    stamp = block["header"]["time"].replace("Z", "+00:00")
+    # Python 3.10 accepts only 3 or 6 fractional digits. Parse the seconds and
+    # offset together, retaining the fraction up to the timestamp float's precision.
+    match = re.fullmatch(r"(.+T[0-9]{2}:[0-9]{2}:[0-9]{2})\.([0-9]{1,9})([+-][0-9]{2}:[0-9]{2})?", stamp)
+    if match:
+        seconds, fraction, offset = match.groups()
+        whole = datetime.datetime.fromisoformat(seconds + (offset or "")).timestamp()
+        nanoseconds = int(whole) * 1_000_000_000 + int(fraction.ljust(9, "0"))
+        return nanoseconds / 1_000_000_000
+    return datetime.datetime.fromisoformat(stamp).timestamp()
 
 
 def verify_isolated_pools(r, height, count):

@@ -72,6 +72,23 @@ class CapacityObserverTests(unittest.TestCase):
         Path(self.tmp.name, "load-txs.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
         return rows
 
+    def test_block_time_rfc3339nano(self):
+        for stamp, epoch in (
+            ("2026-12-05T08:07:00.123456789Z", 1796458020.123456789),
+            ("1970-01-01T00:00:00.000000008Z", 8e-9),
+            ("1970-01-01T01:00:00.1+01:00", 0.1),
+            ("1969-12-31T23:00:00.12-01:00", 0.12),
+            ("1969-12-31T23:59:59.999999Z", -1e-6),
+            ("1970-01-01T00:00:00Z", 0),
+        ):
+            with self.subTest(stamp=stamp):
+                self.assertEqual(capacity.block_time({"header": {"time": stamp}}), epoch)
+        for width in range(1, 10):
+            fraction = "123456789"[:width]
+            stamp = f"1970-01-01T00:00:00.{fraction}Z"
+            with self.subTest(width=width):
+                self.assertEqual(capacity.block_time({"header": {"time": stamp}}), float("0." + fraction))
+
     def test_live_tracks_confirmations_and_rss_during_slow_admission(self):
         tx, = self.fixture(b"slow callback")
         r = Node(self.tmp.name, [])

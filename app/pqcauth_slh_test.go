@@ -72,11 +72,8 @@ func TestPQCAuthCrossAlgorithmLifecycle(t *testing.T) {
 			signing := lifecycleFactor(t, c, tc.signing)
 			recovery := lifecycleFactor(t, c, tc.recovery)
 			ctx := c.app.NewContext(true)
-			auth, kv := c.app.AccountKeeper.GetParams(ctx), ctx.KVGasConfig()
-			budget := sort.Search(blockGas+1, func(candidate int) bool {
-				return params.ValidateLifecycleGasCapacity(int64(candidate), auth, kv) == nil
-			})
-			require.LessOrEqual(t, budget, blockGas)
+			auth := c.app.AccountKeeper.GetParams(ctx)
+			budget := lifecycleGasBudget(t, c, params, blockGas)
 			submit := func(raw []byte) {
 				t.Helper()
 				require.LessOrEqual(t, len(raw), 32<<10)
@@ -144,6 +141,17 @@ func TestPQCAuthCrossAlgorithmLifecycle(t *testing.T) {
 			}
 		})
 	}
+}
+
+func lifecycleGasBudget(t *testing.T, c *pqcChain, params types.Params, blockGas int) int {
+	t.Helper()
+	ctx := c.app.NewContext(true)
+	auth, kv := c.app.AccountKeeper.GetParams(ctx), ctx.KVGasConfig()
+	budget := sort.Search(blockGas+1, func(candidate int) bool {
+		return params.ValidateLifecycleGasCapacity(int64(candidate), auth, kv) == nil
+	})
+	require.LessOrEqual(t, budget, blockGas)
+	return budget
 }
 
 func requireSLHLifecycleWire(t *testing.T, c *pqcChain, raw []byte) int {

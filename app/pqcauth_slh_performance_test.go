@@ -38,7 +38,8 @@ func TestPQCAuthTransactionPerformance(t *testing.T) {
 			t.Run(algo.String()+"/"+strconv.Itoa(round), func(t *testing.T) {
 				p := minimumCapacityParams()
 				p.SlhVerificationGasFloor = pqctypes.MinimumSLHVerificationGas
-				c := newPQCChainWithBlockGas(t, 3_000_000, p)
+				const blockGas = 3_000_000
+				c := newPQCChainWithBlockGas(t, blockGas, p)
 				defer func() { require.NoError(t, c.app.Close()) }()
 				ownerKey := c.key
 				c.key = c.other
@@ -48,8 +49,23 @@ func TestPQCAuthTransactionPerformance(t *testing.T) {
 				c.block(t, nil)
 				c.key = ownerKey
 				owner := sdk.AccAddress(c.key.PubKey().Address()).String()
+				ctx := c.app.NewContext(true)
+				prices := c.app.PQCAuthKeeper.GetParams(ctx)
+				price, err := prices.VerificationGasFor(algo)
+				require.NoError(t, err)
+				auth := c.app.AccountKeeper.GetParams(ctx)
+				budget := lifecycleGasBudget(t, c, prices, blockGas)
 				submit := func(operation string, raw []byte) {
+					t.Helper()
+					tx, err := c.app.TxConfig().TxDecoder()(raw)
+					require.NoError(t, err)
+					feeTx := tx.(sdk.FeeTx)
+					require.Equal(t, []byte(c.other.PubKey().Address()), feeTx.FeePayer())
 					start := time.Now()
+					simulated, _, err := c.app.Simulate(raw)
+					simTime := time.Since(start)
+					require.NoError(t, err)
+					start = time.Now()
 					check, err := c.app.CheckTx(&abci.RequestCheckTx{Tx: raw})
 					checkTime := time.Since(start)
 					require.NoError(t, err)
@@ -71,7 +87,20 @@ func TestPQCAuthTransactionPerformance(t *testing.T) {
 					require.Zero(t, receipt.Code, receipt.Log)
 					_, err = c.app.Commit()
 					require.NoError(t, err)
-					require.NoError(t, enc.Encode(map[string]any{"algorithm": algo.String(), "operation": operation, "round": round, "tx_raw_bytes": len(raw), "gas_wanted": receipt.GasWanted, "gas_used": receipt.GasUsed, "check_ns": checkTime.Nanoseconds(), "recheck_ns": recheckTime.Nanoseconds(), "finalize_ns": finalTime.Nanoseconds()}))
+					require.LessOrEqual(t, len(raw), 32<<10)
+					require.LessOrEqual(t, simulated.GasUsed, uint64(budget))
+					require.LessOrEqual(t, receipt.GasUsed, int64(budget))
+					require.NoError(t, enc.Encode(map[string]any{
+						"algorithm": algo.String(), "operation": operation, "round": round,
+						"tx_raw_bytes": len(raw), "independent_fee_payer": true, "fee": feeTx.GetFee().String(),
+						"verification_gas_per_factor": price, "slh_floor": prices.SlhVerificationGasFloor,
+						"gas_per_tx_byte": auth.TxSizeCostPerByte, "gas_per_secp256k1": auth.SigVerifyCostSecp256k1,
+						"lifecycle_budget": budget, "block_max_gas": blockGas, "gas_wanted": receipt.GasWanted,
+						"simulate_gas": simulated.GasUsed, "check_gas": check.GasUsed, "recheck_gas": recheck.GasUsed,
+						"gas_used": receipt.GasUsed, "finalize_budget_remaining": int64(budget) - receipt.GasUsed,
+						"simulate_ns": simTime.Nanoseconds(), "check_ns": checkTime.Nanoseconds(),
+						"recheck_ns": recheckTime.Nanoseconds(), "finalize_ns": finalTime.Nanoseconds(),
+					}))
 					c.block(t, nil)
 				}
 				signing, recovery := lifecycleFactor(t, c, algo), lifecycleFactor(t, c, algo)
@@ -80,9 +109,12 @@ func TestPQCAuthTransactionPerformance(t *testing.T) {
 				next := lifecycleFactor(t, c, algo)
 				pub, proof := reviewProof(t, c, next, 3, pqctypes.KeyRole_KEY_ROLE_SIGNING, pqctypes.PurposeRotateSigning, 1, pqctypes.RotateProofContext)
 				submit("rotate", capacityPayerTx(t, c, &pqctypes.MsgRotateKey{Owner: owner, ExpectedNewKeyId: 3, NewAlgorithm: algo, NewPublicKey: pub, NewKeyProof: proof}, signing, payer, nil))
+				newRecovery := lifecycleFactor(t, c, algo)
+				pub, proof = reviewProof(t, c, newRecovery, 4, pqctypes.KeyRole_KEY_ROLE_RECOVERY, pqctypes.PurposeRotateRecovery, 2, pqctypes.RotateRecoveryContext)
+				submit("rotate_recovery", capacityPayerTx(t, c, &pqctypes.MsgRotateRecoveryKey{Owner: owner, ExpectedNewKeyId: 4, NewAlgorithm: algo, NewPublicKey: pub, NewKeyProof: proof}, next, payer, nil))
 				replacement := lifecycleFactor(t, c, algo)
-				pub, proof = reviewProof(t, c, replacement, 4, pqctypes.KeyRole_KEY_ROLE_SIGNING, pqctypes.PurposeRecoverSigning, 2, pqctypes.RecoveryKeyProofContext)
-				submit("recover", capacityPayerTx(t, c, &pqctypes.MsgRecoverKey{Owner: owner, RecoveryKeyId: 2, ExpectedNewSigningKeyId: 4, ExpectedRecoveryDelayBlocks: p.RecoveryDelayBlocks, NewSigningAlgorithm: algo, NewSigningPublicKey: pub, NewSigningKeyProof: proof}, nil, payer, recovery))
+				pub, proof = reviewProof(t, c, replacement, 5, pqctypes.KeyRole_KEY_ROLE_SIGNING, pqctypes.PurposeRecoverSigning, 3, pqctypes.RecoveryKeyProofContext)
+				submit("recover", capacityPayerTx(t, c, &pqctypes.MsgRecoverKey{Owner: owner, RecoveryKeyId: 4, ExpectedNewSigningKeyId: 5, ExpectedRecoveryDelayBlocks: p.RecoveryDelayBlocks, NewSigningAlgorithm: algo, NewSigningPublicKey: pub, NewSigningKeyProof: proof}, nil, payer, newRecovery))
 			})
 		}
 	}

@@ -18,6 +18,7 @@ import (
 	sdkmldsa65 "github.com/cosmos/cosmos-sdk/crypto/keys/mldsa65"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	"github.com/cosmos/cosmos-sdk/store/v2"
+	"github.com/cosmos/cosmos-sdk/store/v2/rootmulti"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	txsigning "github.com/cosmos/cosmos-sdk/types/tx/signing"
@@ -652,7 +653,14 @@ func TestUnregisteredClassicSignerRequiresPQCInSimulationAndDelivery(t *testing.
 	ctx, moduleKeeper, accounts, config, _ := setupAnteTest(t)
 	params := moduleKeeper.GetParams(ctx)
 	params.EnforcementMode = types.EnforcementMode_ENFORCEMENT_MODE_REQUIRED
-	require.NoError(t, moduleKeeper.SetParams(ctx, params))
+	require.ErrorIs(t, moduleKeeper.SetParams(ctx, params), types.ErrInvalidParams)
+	// Exercise the defensive read path for a reserved enum already in storage.
+	// Phase-one genesis and governance cannot install it via SetParams.
+	bz, err := params.Marshal()
+	require.NoError(t, err)
+	state := ctx.MultiStore().(*rootmulti.Store).GetStoreByName(types.StoreKey).(storetypes.KVStore)
+	state.Set(types.ParamsKey, bz)
+	require.Equal(t, params, moduleKeeper.GetParams(ctx))
 	pk := secp256k1.GenPrivKey().PubKey()
 	owner := sdk.AccAddress(pk.Address())
 	accounts.accounts[owner.String()] = authtypes.NewBaseAccount(owner, pk, 3, 0)

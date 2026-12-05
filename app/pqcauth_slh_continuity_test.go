@@ -27,15 +27,22 @@ func TestPendingRotationAtSLHUpgrade(t *testing.T) {
 	ctx := c.app.NewNextBlockContext(tmproto.Header{Height: voteHeight, ChainID: "policy-test", Time: c.stamp.Add(time.Duration(voteHeight) * time.Second)})
 	request := c.app.PQCAuthKeeper.GetParams(ctx)
 	request.VerificationGas = pqctypes.MinimumSLHVerificationGas + 100
-	seedPQCReadyProposal(t, c, ctx, 10, &pqctypes.MsgUpdateParams{Authority: c.app.PQCAuthKeeper.Authority(), Params: request})
 	priceHeight := voteHeight + int64(params.GovernanceSafetyDelayBlocks)
-	upgradeHeight := c.height + 2
-	require.NoError(t, c.app.UpgradeKeeper.ScheduleUpgrade(ctx, upgradetypes.Plan{Name: app.PQCSLHUpgradeName, Height: upgradeHeight}))
+	upgradeHeight := voteHeight + 1
+	authority := c.app.PQCAuthKeeper.Authority()
+	plan := upgradetypes.Plan{Name: app.PQCSLHUpgradeName, Height: upgradeHeight}
+	seedPQCReadyProposal(t, c, ctx, 10,
+		&pqctypes.MsgUpdateParams{Authority: authority, Params: request},
+		&upgradetypes.MsgSoftwareUpgrade{Authority: authority, Plan: plan},
+	)
 	c.app.SimWriteState()
 	pk, proof := reviewProof(t, c, next, 3, pqctypes.KeyRole_KEY_ROLE_SIGNING, pqctypes.PurposeRotateSigning, 1, pqctypes.RotateProofContext)
 	r := c.block(t, c.tx(t, c.key, old, &pqctypes.MsgRotateKey{Owner: owner.String(), ExpectedNewKeyId: 3, NewAlgorithm: next.Algorithm(), NewPublicKey: pk, NewKeyProof: proof}))
 	require.Zero(t, r.Code, r.Log)
 	before := c.app.NewContext(true).WithBlockHeight(c.height)
+	scheduled, err := c.app.UpgradeKeeper.GetUpgradePlan(before)
+	require.NoError(t, err)
+	require.Equal(t, plan, scheduled)
 	policy, ok := c.app.PQCAuthKeeper.GetAccountPolicy(before, owner)
 	require.True(t, ok)
 	require.EqualValues(t, upgradeHeight, policy.PendingEffectiveHeight)
