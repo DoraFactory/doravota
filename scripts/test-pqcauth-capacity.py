@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Offline regression tests for the capacity observer; no network/node claims."""
+from concurrent.futures import Future
 import copy
+from functools import partial
 import importlib.util
 import io
 import json
@@ -126,6 +128,79 @@ class CapacityObserverTests(unittest.TestCase):
         self.assertEqual(result["broadcast_tps"], 1 / (end - start))
         self.assertEqual(result["drain_seconds"], 0)
         self.assertIn("before first live broadcast", result["rss_sample_window"])
+
+    def test_drain_deadline_is_anchored_to_broadcast_completion(self):
+        tx, = self.fixture(b"late confirmation")
+        args = SimpleNamespace(count=1, signers=2, timeout=1)
+        for confirms in (True, False):
+            with self.subTest(confirms=confirms):
+                clock = Clock()
+                clock.value = 10
+                sender, rss = Future(), Future()
+                starts = capacity.SimpleQueue()
+                starts.put((tx["hash"], 9))
+                node = Node(self.tmp.name, [self.receipt])
+                node.block["data"]["txs"] = [tx["tx"]]
+                node.block["header"]["time"] = "2000-01-01T00:00:00Z"
+                rpc = node.rpc
+                poll_timeouts = []
+
+                def poll(path, timeout):
+                    if path != "status":
+                        return rpc(path, timeout=timeout)
+                    self.assertLess(clock.now(), 11, "poll issued beyond the fixed drain deadline")
+                    if not sender.done():
+                        # The observer only learns of this completion on the next poll.
+                        sender.set_result(({tx["hash"]: (9, 10)}, clock.now()))
+                    poll_timeouts.append(timeout)
+                    height = 18 if confirms and clock.now() == 10.75 else 17
+                    return {"sync_info": {"latest_block_height": height}}
+
+                node.rpc = poll
+                read = partial(capacity.read_finalized_block, now=clock.now, sleep=clock.sleep)
+                with patch.object(capacity, "time", monotonic=clock.now, sleep=clock.sleep), \
+                     patch.object(capacity, "read_finalized_block", read):
+                    if confirms:
+                        _, seen = capacity.observe_blocks(node, args, 17, sender, rss, None, starts)
+                        self.assertEqual(seen, {tx["hash"]: 10.75})
+                        self.assertEqual(node.calls, [("block?height=18", .25), ("block_results?height=18", .25)])
+                    else:
+                        with self.assertRaisesRegex(TimeoutError, "observed 0/1 confirmed before drain deadline"):
+                            capacity.observe_blocks(node, args, 17, sender, rss, None, starts)
+                        self.assertEqual(clock.now(), 11)
+                self.assertEqual(poll_timeouts, [1, .75, .5, .25])
+
+    def test_live_worker_failure_stops_peer_before_pool_exit(self):
+        args = SimpleNamespace(target_tps=100, count=1, timeout=1)
+        for failed in ("rss", "sender"):
+            with self.subTest(failed=failed):
+                rss, sender = Future(), Future()
+                error = OSError(f"{failed} failed")
+                (rss if failed == "rss" else sender).set_exception(error)
+                node = Node(self.tmp.name, [])
+                node.rpc = Mock(side_effect=AssertionError("polled after worker failure"))
+                with patch.object(capacity, "ThreadPoolExecutor") as executor, \
+                     patch.object(capacity, "rss_sample", return_value={"total_bytes": 100}):
+                    manager = executor.return_value
+                    pool = manager.__enter__.return_value
+                    pool.submit.side_effect = [rss, sender]
+
+                    def check_shutdown(exc_type, exc, tb):
+                        self.assertIs(exc, error)
+                        sampler, broadcaster = pool.submit.call_args_list
+                        stop = sampler.args[2]
+                        self.assertIs(sampler.args[0], capacity.track_rss)
+                        self.assertIs(broadcaster.args[0], capacity.broadcast)
+                        self.assertIs(broadcaster.args[5], stop)
+                        self.assertTrue(stop.is_set(), "peer must be signaled before the executor joins it")
+                        return False
+
+                    manager.__exit__.side_effect = check_shutdown
+                    with self.assertRaises(OSError) as caught:
+                        capacity.measure_load(node, args, None, 17, {})
+                    self.assertIs(caught.exception, error)
+                    manager.__exit__.assert_called_once()
+                    node.rpc.assert_not_called()
 
     def test_observed_run_joins_out_of_order_hashes_and_drops_trailing_work(self):
         admissions = {"a": (10, 11), "b": (12, 14), "c": (16, 17)}

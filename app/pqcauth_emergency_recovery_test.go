@@ -4,17 +4,47 @@ import (
 	"context"
 	"testing"
 
+	pqcante "github.com/DoraFactory/doravota/x/pqcauth/ante"
 	pqcclient "github.com/DoraFactory/doravota/x/pqcauth/client"
 	pqckeeper "github.com/DoraFactory/doravota/x/pqcauth/keeper"
 	pqctypes "github.com/DoraFactory/doravota/x/pqcauth/types"
 	abci "github.com/cometbft/cometbft/abci/types"
 	tmproto "github.com/cometbft/cometbft/proto/tendermint/types"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
 	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
 	"github.com/stretchr/testify/require"
 )
+
+// Keep normal KV metering and isolate the two explicit PQC charges on cancellation.
+type cancelVerificationMeter struct {
+	storetypes.GasMeter
+	charges []uint64
+}
+
+func (m *cancelVerificationMeter) ConsumeGas(amount uint64, descriptor string) {
+	m.GasMeter.ConsumeGas(amount, descriptor)
+	if descriptor == "pqcauth transaction signature verification" {
+		m.charges = append(m.charges, amount)
+	}
+}
+
+func requireCancelVerificationGas(t *testing.T, c *pqcChain, raw []byte) {
+	t.Helper()
+	require.Equal(t, 2, requireSLHLifecycleWire(t, c, raw))
+	tx, err := c.app.TxConfig().TxDecoder()(raw)
+	require.NoError(t, err)
+	ctx, _ := c.app.GetContextForCheckTx(raw).WithBlockHeight(c.height + 1).CacheContext()
+	meter := &cancelVerificationMeter{GasMeter: storetypes.NewInfiniteGasMeter()}
+	verifier := pqcante.NewVerifyPQCDecorator(c.app.PQCAuthKeeper, c.app.AccountKeeper)
+	_, err = verifier.AnteHandle(ctx.WithGasMeter(meter), tx, false,
+		func(ctx sdk.Context, _ sdk.Tx, _ bool) (sdk.Context, error) { return ctx, nil })
+	require.NoError(t, err)
+	const price = pqctypes.MinimumSLHVerificationGas
+	require.Equal(t, []uint64{price, price}, meter.charges)
+}
 
 func TestPQCAuthFullPauseProtectedRecoveryPayer(t *testing.T) {
 	const pause, pauseNew = pqctypes.EmergencyMode_EMERGENCY_MODE_PAUSE_PQC_TRANSACTIONS, pqctypes.EmergencyMode_EMERGENCY_MODE_PAUSE_NEW_KEYS
@@ -168,13 +198,33 @@ func TestPQCAuthFullPauseProtectedRecoveryPayer(t *testing.T) {
 					require.Equal(t, pqctypes.ErrUnauthorized.ABCICode(), bad.Code, bad.Log)
 					require.Contains(t, bad.Log, "invalid PQC signature")
 					raw := capacityPayerTx(t, c, cancel, ownerFactor, payerFactor, nil)
+					requireCancelVerificationGas(t, c, raw)
+					ctx := c.app.NewContext(true)
+					ownerBeforeCancel := c.app.BankKeeper.GetBalance(ctx, owner, sdk.DefaultBondDenom)
+					payerBeforeCancel := c.app.BankKeeper.GetBalance(ctx, payer, sdk.DefaultBondDenom)
 					selectionCheck(t, c, [][]byte{raw})
 					accepted := c.block(t, raw)
 					require.Zero(t, accepted.Code, accepted.Log)
-					key, ok := c.app.PQCAuthKeeper.GetKey(c.app.NewContext(true), owner, 3)
+					ctx = c.app.NewContext(true)
+					require.Equal(t, ownerBeforeCancel, c.app.BankKeeper.GetBalance(ctx, owner, sdk.DefaultBondDenom))
+					fee := sdk.NewInt64Coin(sdk.DefaultBondDenom, 10)
+					require.Equal(t, payerBeforeCancel.Sub(fee), c.app.BankKeeper.GetBalance(ctx, payer, sdk.DefaultBondDenom))
+					key, ok := c.app.PQCAuthKeeper.GetKey(ctx, owner, 3)
 					require.True(t, ok)
 					require.Equal(t, pqctypes.KeyStatus_KEY_STATUS_REVOKED, key.Status)
-					active, policy, ok := c.app.PQCAuthKeeper.GetActiveSigningKey(c.app.NewContext(true).WithBlockHeight(int64(p.PendingEffectiveHeight)), owner)
+					require.EqualValues(t, p.PendingEffectiveHeight, c.height+1)
+					if tc.mode == pauseNew {
+						send := c.tx(t, c.key, ownerFactor, selectionSend(c.key, c.other))
+						selectionCheck(t, c, [][]byte{send})
+						sent := c.block(t, send)
+						require.Zero(t, sent.Code, sent.Log)
+					} else {
+						c.block(t, nil)
+					}
+					require.EqualValues(t, p.PendingEffectiveHeight, c.app.LastBlockHeight())
+					ctx = c.app.NewContext(true).WithBlockHeight(c.app.LastBlockHeight())
+					require.Equal(t, tc.mode, c.app.PQCAuthKeeper.GetParams(ctx).Effective(ctx.BlockHeight()).EmergencyMode)
+					active, policy, ok := c.app.PQCAuthKeeper.GetActiveSigningKey(ctx, owner)
 					require.True(t, ok)
 					require.EqualValues(t, 1, active.KeyId)
 					require.Zero(t, policy.PendingSigningKeyId)
