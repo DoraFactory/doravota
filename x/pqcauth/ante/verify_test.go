@@ -3,6 +3,7 @@ package ante
 import (
 	"bytes"
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -1224,6 +1225,7 @@ func TestRecoveryAuthorizationBindsCompleteTransactionIntent(t *testing.T) {
 		name                       string
 		recoverySLH, newSigningSLH bool
 		wrongProofAlgorithm        bool
+		invalidRecoverySignature   bool
 		unavailableSigning         bool
 		emergencyMode              types.EmergencyMode
 		mutate                     func(client.TxBuilder, accountKeeperMock)
@@ -1232,6 +1234,7 @@ func TestRecoveryAuthorizationBindsCompleteTransactionIntent(t *testing.T) {
 		{name: "valid"},
 		{name: "ML recovery authorizes new SLH", newSigningSLH: true},
 		{name: "SLH recovery authorizes new ML", recoverySLH: true},
+		{name: "invalid full-length SLH recovery signature", recoverySLH: true, invalidRecoverySignature: true},
 		{name: "SLH proof signed for ML algorithm", newSigningSLH: true, wrongProofAlgorithm: true},
 		{name: "valid with unavailable signing key", unavailableSigning: true},
 		{
@@ -1394,6 +1397,11 @@ func TestRecoveryAuthorizationBindsCompleteTransactionIntent(t *testing.T) {
 				[]byte(types.RecoverySignatureContext),
 			)
 			require.NoError(t, err)
+			if testCase.invalidRecoverySignature {
+				message.RecoverySignature[len(message.RecoverySignature)-1] ^= 1
+				require.Len(t, message.RecoverySignature, signatureSize)
+				require.NoError(t, message.ValidateBasic())
+			}
 			require.NoError(t, builder.SetMsgs(message))
 
 			if testCase.mutate != nil {
@@ -1415,6 +1423,46 @@ func TestRecoveryAuthorizationBindsCompleteTransactionIntent(t *testing.T) {
 			next := func(ctx sdk.Context, _ sdk.Tx, _ bool) (sdk.Context, error) {
 				called = true
 				return ctx, nil
+			}
+			if testCase.invalidRecoverySignature {
+				for _, mode := range []struct {
+					name                 string
+					ctx                  sdk.Context
+					simulate, skipCrypto bool
+				}{
+					{"CheckTx", ctx.WithIsCheckTx(true), false, false},
+					{"Deliver", ctx, false, false},
+					{"ReCheckTx", ctx.WithIsReCheckTx(true), false, true},
+					{"Simulate", ctx, true, true},
+				} {
+					t.Run(mode.name, func(t *testing.T) {
+						called = false
+						meter := newRecordingGasMeter()
+						_, err := decorator.AnteHandle(mode.ctx.WithGasMeter(meter), builder.GetTx(), mode.simulate, next)
+						if mode.skipCrypto {
+							require.NoError(t, err)
+						} else {
+							require.ErrorIs(t, err, types.ErrUnauthorized)
+							require.ErrorContains(t, err, "invalid recovery signature")
+						}
+						require.Equal(t, mode.skipCrypto, called)
+						var verification []gasCharge
+						for _, charge := range meter.charges {
+							if strings.HasSuffix(charge.descriptor, " verification") {
+								verification = append(verification, charge)
+							}
+						}
+						prefix := ""
+						if mode.simulate {
+							prefix = "simulated "
+						}
+						require.Equal(t, []gasCharge{
+							{amount: types.DefaultVerificationGas, descriptor: prefix + "pqcauth key proof verification"},
+							{amount: 1800, descriptor: prefix + "pqcauth recovery signature verification"},
+						}, verification)
+					})
+				}
+				return
 			}
 			meter := newRecordingGasMeter()
 			_, err = decorator.AnteHandle(ctx.WithGasMeter(meter), builder.GetTx(), false, next)

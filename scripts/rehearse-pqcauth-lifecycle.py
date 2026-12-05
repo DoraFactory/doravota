@@ -6,6 +6,7 @@ Preserves logs/receipts on failure and stops only processes this script started.
 The shortened recovery delay is a test-only genesis setting. No PQC quotas.
 """
 import argparse
+import base64
 import concurrent.futures
 import hashlib
 import json
@@ -143,8 +144,8 @@ class Rehearsal:
         print(label, result["txhash"], flush=True)
         return result
 
-    def tx(self, label, *args, sender="owner"):
-        return self.receipt(label, self.cli("tx", *args, "--from", sender, *self.tx_flags))
+    def tx(self, label, *args, sender="owner", stdin=None):
+        return self.receipt(label, self.cli("tx", *args, "--from", sender, *self.tx_flags, stdin=stdin))
 
     def reject(self, label, args, reason):
         result = self.run(*args)
@@ -258,12 +259,13 @@ class Rehearsal:
     def activated(self, field, key_id):
         self.wait(lambda: int(self.policy()[field]) == key_id)
 
-    def proof(self, name, key_id, role, purpose, policy_version, owner="owner"):
+    def proof(self, name, key_id, role, purpose, policy_version, password=None, *, owner="owner"):
         params = self.query("pqcauth", "params")["params"]
         return json.loads(self.cli("tx", "pqcauth", "create-key-proof", name,
                          self.addresses[owner], key_id, role, purpose,
                          "--policy-version", policy_version, "--network-id-base64", params["network_id"],
-                         "--chain-id", self.chain, "--keyring-backend", "test"))
+                         "--chain-id", self.chain, "--keyring-backend", "test",
+                         *(["--encrypted-key-file"] if password else []), stdin=password))
 
     def bundle(self, label, factor, broadcast=True, password=None):
         unsigned = self.evidence / (label + "-unsigned.json")
@@ -276,7 +278,7 @@ class Rehearsal:
         self.cli("tx", "pqcauth", "sign-bundle", prepared, factor, signed, "--keyring-backend", "test", "-y",
                  *(["--encrypted-key-file"] if password else []), stdin=password)
         if broadcast:
-            self.receipt(label, self.cli("tx", "pqcauth", "broadcast-bundle", signed, *self.bundle_flags))
+            return self.receipt(label, self.cli("tx", "pqcauth", "broadcast-bundle", signed, *self.bundle_flags))
         return signed
 
     def delegated_use(self, label):
@@ -352,8 +354,8 @@ class Rehearsal:
     def check_registration_cli(self):
         owner = "enrollee"
         address = self.addresses[owner]
-        signing = self.proof("enrollee-signing", 1, "signing", "register-signing", 0, owner)
-        recovery = self.proof("enrollee-recovery", 2, "recovery", "register-recovery", 0, owner)
+        signing = self.proof("enrollee-signing", 1, "signing", "register-signing", 0, owner=owner)
+        recovery = self.proof("enrollee-recovery", 2, "recovery", "register-recovery", 0, owner=owner)
         args = ["tx", "pqcauth", "register-key", "1", signing["public_key_base64"], signing["proof_base64"],
                 "--recovery-public-key-base64", recovery["public_key_base64"],
                 "--recovery-proof-base64", recovery["proof_base64"]]
@@ -408,14 +410,16 @@ class Rehearsal:
 
         # Synthetic key restricted to this rehearsal. Pass its password on stdin.
         password = os.urandom(24).hex() + "\n"
-        factor = self.root / "slh-signing.key"
-        binding = ["--network-id-base64", params["network_id"], "--chain-id", self.chain]
-        public = json.loads(self.cli("tx", "pqcauth", "factor-key", "generate", factor, owner,
-                            "signing", "--algorithm", "SLH-DSA-SHA2-128s", *binding, stdin=password * 2))
-        proof = json.loads(self.cli("tx", "pqcauth", "create-key-proof", factor, owner, "4", "signing",
-                           "rotate-signing", "--policy-version", self.policy()["policy_version"],
-                           "--encrypted-key-file", *binding, stdin=password))
-        assert public["public_key_sha256"] == proof["public_key_sha256"]
+        def new_slh_factor(name, role):
+            path = self.root / (name + ".key")
+            public = json.loads(self.cli("tx", "pqcauth", "factor-key", "generate", path, owner, role,
+                                "--algorithm", "SLH-DSA-SHA2-128s", "--network-id-base64", params["network_id"],
+                                "--chain-id", self.chain, stdin=password * 2))
+            return path, public["public_key_sha256"]
+
+        factor, public_hash = new_slh_factor("slh-signing", "signing")
+        proof = self.proof(factor, 4, "signing", "rotate-signing", self.policy()["policy_version"], password)
+        assert public_hash == proof["public_key_sha256"]
         self.tx("switch-to-slh", "pqcauth", "rotate-key", "4", proof["public_key_base64"], proof["proof_base64"],
                 "--new-algorithm", "SLH-DSA-SHA2-128s", "--pqc-key", "factor1", "--acknowledge-independent-factors")
         self.activated("current_signing_key_id", 4)
@@ -430,6 +434,127 @@ class Rehearsal:
         self.bundle("slh-after-restart", factor, password=password)
         self.agreement("slh-restart-agreement")
         self.sync_slh_observer()
+
+        ml, slh = "ALGORITHM_ML_DSA_65", "ALGORITHM_SLH_DSA_SHA2_128S"
+        recovery, recovery_hash = new_slh_factor("slh-recovery", "recovery")
+        proof = self.proof(recovery, 5, "recovery", "rotate-recovery", self.policy()["policy_version"], password)
+        assert recovery_hash == proof["public_key_sha256"] and recovery_hash != public_hash
+        self.tx("install-slh-recovery", "pqcauth", "rotate-recovery-key", "5", proof["public_key_base64"],
+                proof["proof_base64"], "--new-algorithm", "SLH-DSA-SHA2-128s", "--pqc-key", factor,
+                "--encrypted-key-file", "--acknowledge-independent-factors", stdin=password)
+        self.activated("recovery_key_id", 5)
+        self.cross_algorithm_recovery("slh-to-ml", 5, recovery, proof["public_key_base64"], slh,
+                                      6, "factor2", ml, factor, password)
+
+        proof = self.proof("recovery1", 7, "recovery", "rotate-recovery", self.policy()["policy_version"])
+        self.tx("install-ml-recovery", "pqcauth", "rotate-recovery-key", "7", proof["public_key_base64"],
+                proof["proof_base64"], "--pqc-key", "factor2", "--acknowledge-independent-factors")
+        self.activated("recovery_key_id", 7)
+        replacement, _ = new_slh_factor("replacement-slh-signing", "signing")
+        self.cross_algorithm_recovery("ml-to-slh", 7, "recovery1", proof["public_key_base64"], ml,
+                                      8, replacement, slh, "factor2", password)
+
+    def transfer_state(self):
+        owner = self.addresses["owner"]
+        account = self.query("auth", "account-info", owner)["info"]
+        assert account["address"] == owner
+        return {"sequence": int(account["sequence"]), "owner": self.balance(owner),
+                "recipient": self.recipient_balance()}
+
+    def signed_pending_transfer(self, label, factor, password, active, policy):
+        owner = self.addresses["owner"]
+        signed = self.bundle(label, factor, broadcast=False, password=password)
+        signature = json.loads(signed.read_text())["signature_base64"]
+        unsigned = json.loads((self.evidence / (label + "-unsigned.json")).read_text())
+        assert not unsigned["body"]["extension_options"]
+        unsigned["body"]["extension_options"] = [{
+            "@type": "/doravota.pqcauth.v1.ExtensionPQCAuth", "format_version": 1,
+            "signatures": [{"signer": owner, "signer_index": 0, "key_id": active["key_id"],
+                            "algorithm": active["algorithm"], "policy_version": policy["policy_version"],
+                            "signature": signature}]}]
+        attached = self.save(label + "-attached", unsigned)
+        tx = json.loads(self.cli("tx", "sign", attached, "--from", "owner", "--chain-id", self.chain,
+                                 "--node", self.endpoint, "--keyring-backend", "test"))
+        path = self.save(label + "-classically-signed", tx)
+        encoded = self.cli("tx", "encode", path).strip()
+        return path, encoded, int(tx["auth_info"]["signer_infos"][0]["sequence"])
+
+    def raw_tx_rpc(self, method, encoded, node):
+        request = urllib.request.Request(f"http://127.0.0.1:{self.base + 100 * node}/",
+                  json.dumps({"jsonrpc": "2.0", "id": 1, "method": method,
+                              "params": {"tx": encoded}}).encode(), {"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return json.load(response)["result"]
+
+    def cross_algorithm_recovery(self, label, recovery_id, recovery, recovery_pub, old_algo,
+                                 new_id, replacement, new_algo, old_signer, password):
+        owner = self.addresses["owner"]
+        slh = "ALGORITHM_SLH_DSA_SHA2_128S"
+        old_password = password if old_algo == slh else None
+        new_password = password if new_algo == slh else None
+        account = self.query("pqcauth", "account", owner)
+        old = account["active_signing_key"]
+        registered = self.query("pqcauth", "key", owner, recovery_id)["key"]
+        assert int(account["policy"]["recovery_key_id"]) == recovery_id
+        assert registered["role"] == "KEY_ROLE_RECOVERY" and registered["algorithm"] == old_algo
+        assert registered["public_key"] == recovery_pub and registered["status"] == "KEY_STATUS_LIVE"
+        assert old["role"] == "KEY_ROLE_SIGNING" and old["algorithm"] == old_algo
+        assert old["public_key"] != recovery_pub
+        proof = self.proof(replacement, new_id, "signing", "recover-signing",
+                           account["policy"]["policy_version"], new_password)
+        start = self.transfer_state()
+        receipt = self.tx(label + "-recover", "pqcauth", "recover-key", recovery_id, new_id,
+                          proof["public_key_base64"], proof["proof_base64"], "--new-algorithm",
+                          "SLH-DSA-SHA2-128s" if new_password else "ML-DSA-65", "--recovery-key", recovery,
+                          "--acknowledge-independent-factors", *(["--encrypted-key-file"] if old_password else []),
+                          stdin=old_password)
+        msg = receipt["tx"]["body"]["messages"][0]
+        pending = self.policy()
+        effective = int(pending["pending_effective_height"])
+        assert effective == int(receipt["height"]) + int(msg["expected_recovery_delay_blocks"])
+        assert int(msg["recovery_key_id"]) == recovery_id and msg["recovery_signature"]
+        assert int(pending["pending_signing_key_id"]) == new_id
+        waiting = self.transfer_state()
+        assert waiting == {"sequence": start["sequence"] + 1, "owner": start["owner"] - 100000,
+                           "recipient": start["recipient"]}
+        path, raw, seq = self.signed_pending_transfer(label + "-old-transfer", old_signer, old_password, old, pending)
+        digest = hashlib.sha256(base64.b64decode(raw, validate=True)).hexdigest().upper()
+        assert seq == waiting["sequence"]
+        # Direct ABCI CheckTx on one validator checks both signatures without adding to its mempool.
+        before = self.raw_tx_rpc("check_tx", raw, 3)
+        assert int(before.get("code", 0)) == 0, before
+        checked_height = int(self.rpc("status", 3)["sync_info"]["latest_block_height"])
+        assert checked_height < effective
+        self.activated("current_signing_key_id", new_id)
+        boundaries = []
+        for h, key_id, algo, public in [(effective - 1, int(old["key_id"]), old_algo, old["public_key"]),
+                                        (effective, new_id, new_algo, proof["public_key_base64"])]:
+            historical = self.query("pqcauth", "account", owner, "--height", h)
+            key = historical["active_signing_key"]
+            assert (int(key["key_id"]), key["algorithm"], key["public_key"]) == (key_id, algo, public)
+            assert key["role"] == "KEY_ROLE_SIGNING" and int(historical["policy"]["recovery_key_id"]) == recovery_id
+            boundaries.append({"height": h, "key_id": key_id, "algorithm": algo,
+                               "public_key_sha256": hashlib.sha256(base64.b64decode(public)).hexdigest()})
+        assert self.transfer_state() == waiting
+        self.cli("tx", "validate-signatures", path, "--chain-id", self.chain, "--node", self.endpoint)
+        rejected = self.raw_tx_rpc("broadcast_tx_sync", raw, 0)
+        assert rejected["hash"] == digest and int(rejected["code"]) == 12, rejected
+        assert rejected["codespace"] == "pqcauth" and "key or policy mismatch at signer index 0" in rejected["log"]
+        assert self.transfer_state() == waiting
+        delivered = self.bundle(label + "-new-transfer", replacement, password=new_password)
+        auth, = delivered["tx"]["body"]["extension_options"][0]["signatures"]
+        assert (int(auth["key_id"]), auth["algorithm"]) == (new_id, new_algo)
+        assert int(delivered["tx"]["auth_info"]["signer_infos"][0]["sequence"]) == seq
+        end = self.transfer_state()
+        assert end == {"sequence": seq + 1, "owner": waiting["owner"] - 100007, "recipient": waiting["recipient"] + 7}
+        self.agreement(label + "-agreement")
+        self.save(label + "-boundary", {"boundaries": boundaries, "recovery_key_id": recovery_id,
+                  "recovery_algorithm": registered["algorithm"], "recovery_role": registered["role"],
+                  "recovery_public_key_sha256": hashlib.sha256(base64.b64decode(recovery_pub)).hexdigest(),
+                  "recovery_tx": receipt["txhash"], "old_tx": digest, "preswitch_check_height": checked_height,
+                  "preswitch_check_code": 0, "classic_signature_verified_after_switch": True, "sequence": seq,
+                  "rejected": rejected, "new_tx": delivered["txhash"], "before_request": start,
+                  "after_request_and_rejection": waiting, "after_transfer": end})
 
     def sync_slh_observer(self):
         # A fifth, empty, non-voting node must restore from a served snapshot.
