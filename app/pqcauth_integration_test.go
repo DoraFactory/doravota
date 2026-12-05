@@ -49,7 +49,11 @@ func newPQCChain(t *testing.T, params ...pqctypes.Params) *pqcChain {
 
 func newPQCChainWithBlockGas(t *testing.T, blockGas int64, params ...pqctypes.Params) *pqcChain {
 	t.Helper()
-	a := policyTestApp(t)
+	return newPQCChainOnApp(t, policyTestApp(t), blockGas, params...)
+}
+
+func newPQCChainOnApp(t *testing.T, a *app.App, blockGas int64, params ...pqctypes.Params) *pqcChain {
+	t.Helper()
 	key, other := secp256k1.GenPrivKey(), secp256k1.GenPrivKey()
 	owner := sdk.AccAddress(key.PubKey().Address())
 	second := sdk.AccAddress(other.PubKey().Address())

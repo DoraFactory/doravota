@@ -1211,14 +1211,20 @@ func TestRegisteredPolicyWithUnavailableSigningKeyFailsClosed(t *testing.T) {
 }
 
 func TestRecoveryAuthorizationBindsCompleteTransactionIntent(t *testing.T) {
+	const ml, slh = types.Algorithm_ALGORITHM_ML_DSA_65, types.Algorithm_ALGORITHM_SLH_DSA_SHA2_128S
 	type mutation struct {
-		name               string
-		unavailableSigning bool
-		emergencyMode      types.EmergencyMode
-		mutate             func(client.TxBuilder, accountKeeperMock)
+		name                       string
+		recoverySLH, newSigningSLH bool
+		wrongProofAlgorithm        bool
+		unavailableSigning         bool
+		emergencyMode              types.EmergencyMode
+		mutate                     func(client.TxBuilder, accountKeeperMock)
 	}
 	testCases := []mutation{
 		{name: "valid"},
+		{name: "ML recovery authorizes new SLH", newSigningSLH: true},
+		{name: "SLH recovery authorizes new ML", recoverySLH: true},
+		{name: "SLH proof signed for ML algorithm", newSigningSLH: true, wrongProofAlgorithm: true},
 		{name: "valid with unavailable signing key", unavailableSigning: true},
 		{
 			name:          "valid during new-key pause",
@@ -1242,7 +1248,8 @@ func TestRecoveryAuthorizationBindsCompleteTransactionIntent(t *testing.T) {
 			},
 		},
 		{
-			name: "memo",
+			name:        "memo",
+			recoverySLH: true,
 			mutate: func(builder client.TxBuilder, _ accountKeeperMock) {
 				builder.SetMemo("tampered")
 			},
@@ -1273,12 +1280,25 @@ func TestRecoveryAuthorizationBindsCompleteTransactionIntent(t *testing.T) {
 			ctx, moduleKeeper, accountKeeper, txConfig, _ := setupAnteTest(t)
 			address := accountKeeper.account.GetAddress()
 			params := moduleKeeper.GetParams(ctx)
-			recoveryPublicKey, recoveryPrivateKey, err := pqccrypto.GenerateMLDSA65Key(nil)
+			recoveryAlg, newSigningAlg := ml, ml
+			if testCase.recoverySLH {
+				recoveryAlg = slh
+			}
+			if testCase.newSigningSLH {
+				newSigningAlg = slh
+			}
+			params.SlhVerificationGasFloor = types.MinimumSLHVerificationGas
+			require.NoError(t, moduleKeeper.SetParams(ctx, params))
+			recoveryCrypto, err := types.CryptoAlgorithm(recoveryAlg)
+			require.NoError(t, err)
+			signingCrypto, err := types.CryptoAlgorithm(newSigningAlg)
+			require.NoError(t, err)
+			recoveryPublicKey, recoveryPrivateKey, err := pqccrypto.GenerateKey(recoveryCrypto, nil)
 			require.NoError(t, err)
 			require.NoError(t, moduleKeeper.SetKey(ctx, address, types.PQCKeyRecord{
 				Owner:           address.String(),
 				KeyId:           2,
-				Algorithm:       types.Algorithm_ALGORITHM_ML_DSA_65,
+				Algorithm:       recoveryAlg,
 				PublicKey:       recoveryPublicKey,
 				Role:            types.KeyRole_KEY_ROLE_RECOVERY,
 				Status:          types.KeyStatus_KEY_STATUS_LIVE,
@@ -1293,29 +1313,32 @@ func TestRecoveryAuthorizationBindsCompleteTransactionIntent(t *testing.T) {
 				NextKeyId: 3,
 			}))
 
-			newPublicKey, newPrivateKey, err := pqccrypto.GenerateMLDSA65Key(nil)
+			newPublicKey, newPrivateKey, err := pqccrypto.GenerateKey(signingCrypto, nil)
 			require.NoError(t, err)
+			proofAlg := newSigningAlg
+			if testCase.wrongProofAlgorithm {
+				proofAlg = ml
+			}
 			proofDoc, err := types.MarshalKeyProofDocV1(types.KeyProofDocV1{
 				FormatVersion:        types.FormatVersionV1,
 				NetworkId:            params.NetworkId,
 				ChainId:              ctx.ChainID(),
 				Owner:                address.String(),
 				ProposedKeyId:        3,
-				Algorithm:            types.Algorithm_ALGORITHM_ML_DSA_65,
+				Algorithm:            proofAlg,
 				PublicKey:            newPublicKey,
 				Role:                 types.KeyRole_KEY_ROLE_SIGNING,
 				Purpose:              types.PurposeRecoverSigning,
 				CurrentPolicyVersion: policy.PolicyVersion,
 			})
 			require.NoError(t, err)
-			newKeyProof, err := pqccrypto.SignMLDSA65(
-				newPrivateKey,
+			newKeyProof, err := pqccrypto.Sign(
+				signingCrypto, newPrivateKey,
 				proofDoc,
 				[]byte(types.RecoveryKeyProofContext),
-				false,
 			)
 			require.NoError(t, err)
-			_, signatureSize, err := pqccrypto.Sizes(pqccrypto.AlgorithmMLDSA65)
+			_, signatureSize, err := pqccrypto.Sizes(recoveryCrypto)
 			require.NoError(t, err)
 			message := &types.MsgRecoverKey{
 				Owner:                       address.String(),
@@ -1323,7 +1346,7 @@ func TestRecoveryAuthorizationBindsCompleteTransactionIntent(t *testing.T) {
 				RecoverySignature:           make([]byte, signatureSize),
 				ExpectedNewSigningKeyId:     3,
 				ExpectedRecoveryDelayBlocks: types.DefaultRecoveryDelayBlocks,
-				NewSigningAlgorithm:         types.Algorithm_ALGORITHM_ML_DSA_65,
+				NewSigningAlgorithm:         newSigningAlg,
 				NewSigningPublicKey:         newPublicKey,
 				NewSigningKeyProof:          newKeyProof,
 			}
@@ -1350,18 +1373,17 @@ func TestRecoveryAuthorizationBindsCompleteTransactionIntent(t *testing.T) {
 				address.String(),
 				2,
 				3,
-				types.Algorithm_ALGORITHM_ML_DSA_65,
+				newSigningAlg,
 				newPublicKey,
 				policy.PolicyVersion,
 			)
 			require.NoError(t, err)
 			recoverySignBytes, err := types.MarshalRecoverySignDocV1(recoveryDoc)
 			require.NoError(t, err)
-			message.RecoverySignature, err = pqccrypto.SignMLDSA65(
-				recoveryPrivateKey,
+			message.RecoverySignature, err = pqccrypto.Sign(
+				recoveryCrypto, recoveryPrivateKey,
 				recoverySignBytes,
 				[]byte(types.RecoverySignatureContext),
-				false,
 			)
 			require.NoError(t, err)
 			require.NoError(t, builder.SetMsgs(message))
@@ -1382,31 +1404,46 @@ func TestRecoveryAuthorizationBindsCompleteTransactionIntent(t *testing.T) {
 			}
 			decorator := NewVerifyPQCDecorator(moduleKeeper, accountKeeper)
 			called := false
-			_, err = decorator.AnteHandle(
-				ctx,
-				builder.GetTx(),
-				false,
-				func(nextCtx sdk.Context, _ sdk.Tx, _ bool) (sdk.Context, error) {
-					called = true
-					return nextCtx, nil
-				},
-			)
-			if testCase.mutate == nil {
-				require.NoError(t, err)
-				require.True(t, called)
-				meter := newRecordingGasMeter()
-				_, err = decorator.AnteHandle(ctx.WithIsReCheckTx(true).WithGasMeter(meter), builder.GetTx(), false,
-					func(ctx sdk.Context, _ sdk.Tx, _ bool) (sdk.Context, error) { return ctx, nil })
-				require.NoError(t, err)
-				for _, descriptor := range []string{"pqcauth key proof verification", "pqcauth recovery signature verification"} {
-					charges := meter.chargesFor(descriptor)
-					require.Len(t, charges, 1)
-					require.EqualValues(t, 750, charges[0].amount)
-				}
-			} else {
+			next := func(ctx sdk.Context, _ sdk.Tx, _ bool) (sdk.Context, error) {
+				called = true
+				return ctx, nil
+			}
+			meter := newRecordingGasMeter()
+			_, err = decorator.AnteHandle(ctx.WithGasMeter(meter), builder.GetTx(), false, next)
+			if testCase.wrongProofAlgorithm {
+				require.ErrorIs(t, err, types.ErrInvalidKeyProof)
+				require.False(t, called)
+				return
+			}
+			if testCase.mutate != nil {
 				require.ErrorIs(t, err, types.ErrUnauthorized)
 				require.False(t, called)
+				return
 			}
+			require.NoError(t, err)
+			require.True(t, called)
+			prices := map[types.Algorithm]uint64{ml: types.DefaultVerificationGas, slh: types.MinimumSLHVerificationGas}
+			checkGas := func(meter *recordingGasMeter, prefix string) {
+				t.Helper()
+				for _, cost := range []struct {
+					descriptor string
+					amount     uint64
+				}{
+					{prefix + "pqcauth key proof verification", prices[newSigningAlg]},
+					{prefix + "pqcauth recovery signature verification", prices[recoveryAlg]},
+				} {
+					require.Equal(t, []gasCharge{{amount: cost.amount, descriptor: cost.descriptor}}, meter.chargesFor(cost.descriptor))
+				}
+			}
+			checkGas(meter, "")
+			recheck := newRecordingGasMeter()
+			_, err = decorator.AnteHandle(ctx.WithIsReCheckTx(true).WithGasMeter(recheck), builder.GetTx(), false, next)
+			require.NoError(t, err)
+			checkGas(recheck, "")
+			simulation := newRecordingGasMeter()
+			_, err = decorator.AnteHandle(ctx.WithGasMeter(simulation), builder.GetTx(), true, next)
+			require.NoError(t, err)
+			checkGas(simulation, "simulated ")
 		})
 	}
 }

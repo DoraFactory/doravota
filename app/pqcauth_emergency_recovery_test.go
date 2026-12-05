@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	pqcclient "github.com/DoraFactory/doravota/x/pqcauth/client"
 	pqckeeper "github.com/DoraFactory/doravota/x/pqcauth/keeper"
 	pqctypes "github.com/DoraFactory/doravota/x/pqcauth/types"
 	abci "github.com/cometbft/cometbft/abci/types"
@@ -16,42 +17,61 @@ import (
 )
 
 func TestPQCAuthFullPauseProtectedRecoveryPayer(t *testing.T) {
+	const pause, pauseNew = pqctypes.EmergencyMode_EMERGENCY_MODE_PAUSE_PQC_TRANSACTIONS, pqctypes.EmergencyMode_EMERGENCY_MODE_PAUSE_NEW_KEYS
 	for _, tc := range []struct {
-		name                                       string
-		pause, protectedPayer, omitFactor, selfPay bool
-		invalid                                    string
+		name                                     string
+		protectedPayer, omitFactor, selfPay, slh bool
+		mode                                     pqctypes.EmergencyMode
+		invalid                                  string
 	}{
 		{name: "normal-protected-payer", protectedPayer: true},
-		{name: "paused-protected-payer", pause: true, protectedPayer: true},
-		{name: "paused-protected-payer-without-extension", pause: true, protectedPayer: true, omitFactor: true},
-		{name: "paused-unprotected-payer", pause: true},
-		{name: "paused-owner-self-pay", pause: true, selfPay: true},
-		{name: "paused-bad-payer-factor", pause: true, protectedPayer: true, invalid: "payer"},
-		{name: "paused-bad-recovery-factor", pause: true, protectedPayer: true, invalid: "recovery"},
-		{name: "paused-bad-new-key-proof", pause: true, protectedPayer: true, invalid: "proof"},
-		{name: "paused-bad-owner-signature", pause: true, protectedPayer: true, invalid: "owner"},
+		{name: "SLH-recovery-and-cancel-during-full-pause", mode: pause, slh: true, protectedPayer: true},
+		{name: "SLH-recovery-and-cancel-during-new-key-pause", mode: pauseNew, slh: true, protectedPayer: true},
+		{name: "paused-protected-payer", mode: pause, protectedPayer: true},
+		{name: "paused-protected-payer-without-extension", mode: pause, protectedPayer: true, omitFactor: true},
+		{name: "paused-unprotected-payer", mode: pause},
+		{name: "paused-owner-self-pay", mode: pause, selfPay: true},
+		{name: "paused-bad-payer-factor", mode: pause, protectedPayer: true, invalid: "payer"},
+		{name: "paused-bad-recovery-factor", mode: pause, protectedPayer: true, invalid: "recovery"},
+		{name: "paused-bad-new-key-proof", mode: pause, protectedPayer: true, invalid: "proof"},
+		{name: "paused-bad-owner-signature", mode: pause, protectedPayer: true, invalid: "owner"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := newPQCChain(t, minimumCapacityParams())
-			payerFactor := capacityFactor(t, c)
+			params := minimumCapacityParams()
+			alg := pqctypes.Algorithm_ALGORITHM_ML_DSA_65
+			if tc.slh {
+				params.SlhVerificationGasFloor = pqctypes.MinimumSLHVerificationGas
+				alg = pqctypes.Algorithm_ALGORITHM_SLH_DSA_SHA2_128S
+			}
+			c := newPQCChain(t, params)
+			enroll := func() (pqcclient.PQCSigner, pqcclient.PQCSigner) {
+				t.Helper()
+				sign, recover := lifecycleFactor(t, c, alg), lifecycleFactor(t, c, alg)
+				r := c.block(t, c.tx(t, c.key, nil, lifecycleRegister(t, c, sign, recover)))
+				require.Zero(t, r.Code, r.Log)
+				c.block(t, nil)
+				return sign, recover
+			}
+			var payerFactor pqcclient.PQCSigner
 			if tc.protectedPayer {
 				original := c.key
 				c.key = c.other
-				payerFactor, _ = reviewEnroll(t, c)
+				payerFactor, _ = enroll()
 				c.key = original
 			}
-			_, recovery, replacement := reviewEnrollWithRecovery(t, c)
-			if tc.pause {
+			ownerFactor, recovery := enroll()
+			replacement := lifecycleFactor(t, c, alg)
+			if tc.mode != 0 {
 				ctx := c.app.NewNextBlockContext(tmproto.Header{ChainID: "policy-test", Height: c.height + 1})
 				p := c.app.PQCAuthKeeper.GetParams(ctx)
-				p.EmergencyMode = pqctypes.EmergencyMode_EMERGENCY_MODE_PAUSE_PQC_TRANSACTIONS
+				p.EmergencyMode = tc.mode
 				r, err := pqckeeper.NewMsgServer(c.app.PQCAuthKeeper).UpdateParams(ctx, &pqctypes.MsgUpdateParams{Authority: c.app.PQCAuthKeeper.Authority(), Params: p})
 				require.NoError(t, err)
 				c.app.SimWriteState()
 				for uint64(c.height) <= r.ActivationHeight {
 					c.block(t, nil)
 				}
-				require.Equal(t, pqctypes.EmergencyMode_EMERGENCY_MODE_PAUSE_PQC_TRANSACTIONS, c.app.PQCAuthKeeper.GetParams(c.app.NewContext(true)).Effective(c.height).EmergencyMode)
+				require.Equal(t, tc.mode, c.app.PQCAuthKeeper.GetParams(c.app.NewContext(true)).Effective(c.height).EmergencyMode)
 			}
 			owner := sdk.AccAddress(c.key.PubKey().Address())
 			payer := sdk.AccAddress(c.other.PubKey().Address())
@@ -62,8 +82,20 @@ func TestPQCAuthFullPauseProtectedRecoveryPayer(t *testing.T) {
 			policy, found := c.app.PQCAuthKeeper.GetEffectiveAccountPolicy(c.app.NewContext(true).WithBlockHeight(c.height+1), owner)
 			require.True(t, found)
 			pub, proof := reviewProof(t, c, replacement, 3, pqctypes.KeyRole_KEY_ROLE_SIGNING, pqctypes.PurposeRecoverSigning, policy.PolicyVersion, pqctypes.RecoveryKeyProofContext)
-			msg := &pqctypes.MsgRecoverKey{Owner: owner.String(), RecoveryKeyId: 2, ExpectedNewSigningKeyId: 3, ExpectedRecoveryDelayBlocks: 2, NewSigningAlgorithm: pqctypes.Algorithm_ALGORITHM_ML_DSA_65, NewSigningPublicKey: pub, NewSigningKeyProof: proof}
-			if !tc.protectedPayer || tc.omitFactor {
+			msg := &pqctypes.MsgRecoverKey{Owner: owner.String(), RecoveryKeyId: 2, ExpectedNewSigningKeyId: 3, ExpectedRecoveryDelayBlocks: 2, NewSigningAlgorithm: alg, NewSigningPublicKey: pub, NewSigningKeyProof: proof}
+			if tc.slh {
+				// Both modes prohibit rotation. Submitting a normal protected
+				// transfer is also prohibited during the full pause.
+				rotatePub, rotateProof := reviewProof(t, c, replacement, 3, pqctypes.KeyRole_KEY_ROLE_SIGNING, pqctypes.PurposeRotateSigning, policy.PolicyVersion, pqctypes.RotateProofContext)
+				rotate := &pqctypes.MsgRotateKey{Owner: owner.String(), ExpectedNewKeyId: 3, NewAlgorithm: alg, NewPublicKey: rotatePub, NewKeyProof: rotateProof}
+				denied := recheckResult(t, c, c.tx(t, c.key, ownerFactor, rotate), abci.CheckTxType_New)
+				require.Equal(t, pqctypes.ErrEmergencyPause.ABCICode(), denied.Code, denied.Log)
+				if tc.mode == pause {
+					denied = recheckResult(t, c, c.tx(t, c.key, ownerFactor, selectionSend(c.key, c.other)), abci.CheckTxType_New)
+					require.Equal(t, pqctypes.ErrEmergencyPause.ABCICode(), denied.Code, denied.Log)
+				}
+			}
+			if tc.omitFactor {
 				payerFactor = nil
 			}
 			var raw []byte
@@ -109,12 +141,12 @@ func TestPQCAuthFullPauseProtectedRecoveryPayer(t *testing.T) {
 				if tc.protectedPayer {
 					want++
 				}
-				require.GreaterOrEqual(t, gas.GasUsed, want*pqctypes.DefaultVerificationGas, "recovery escape retains per-proof and payer verification gas")
+				require.GreaterOrEqual(t, gas.GasUsed, want*max(pqctypes.DefaultVerificationGas, params.SlhVerificationGasFloor), "recovery escape retains per-proof and payer verification gas")
 			}
 			check, err := c.app.CheckTx(&abci.RequestCheckTx{Tx: raw})
 			require.NoError(t, err)
 			r := c.block(t, raw)
-			if (tc.pause && tc.protectedPayer && tc.omitFactor) || tc.invalid != "" {
+			if (tc.mode == pause && tc.protectedPayer && tc.omitFactor) || tc.invalid != "" {
 				require.NotZero(t, check.Code)
 				require.NotZero(t, r.Code)
 				if tc.omitFactor {
@@ -130,6 +162,23 @@ func TestPQCAuthFullPauseProtectedRecoveryPayer(t *testing.T) {
 				p, ok := c.app.PQCAuthKeeper.GetAccountPolicy(c.app.NewContext(true), owner)
 				require.True(t, ok)
 				require.Equal(t, uint64(3), p.PendingSigningKeyId)
+				if tc.slh {
+					cancel := &pqctypes.MsgCancelRecovery{Owner: owner.String(), ExpectedPendingSigningKeyId: 3, ExpectedPendingPolicyVersion: p.PendingPolicyVersion}
+					bad := recheckResult(t, c, capacityPayerTx(t, c, cancel, replacement, payerFactor, nil), abci.CheckTxType_New)
+					require.Equal(t, pqctypes.ErrUnauthorized.ABCICode(), bad.Code, bad.Log)
+					require.Contains(t, bad.Log, "invalid PQC signature")
+					raw := capacityPayerTx(t, c, cancel, ownerFactor, payerFactor, nil)
+					selectionCheck(t, c, [][]byte{raw})
+					accepted := c.block(t, raw)
+					require.Zero(t, accepted.Code, accepted.Log)
+					key, ok := c.app.PQCAuthKeeper.GetKey(c.app.NewContext(true), owner, 3)
+					require.True(t, ok)
+					require.Equal(t, pqctypes.KeyStatus_KEY_STATUS_REVOKED, key.Status)
+					active, policy, ok := c.app.PQCAuthKeeper.GetActiveSigningKey(c.app.NewContext(true).WithBlockHeight(int64(p.PendingEffectiveHeight)), owner)
+					require.True(t, ok)
+					require.EqualValues(t, 1, active.KeyId)
+					require.Zero(t, policy.PendingSigningKeyId)
+				}
 			}
 			t.Logf("CheckTx=%d FinalizeBlock=%d log=%s", check.Code, r.Code, r.Log)
 			c.block(t, nil)

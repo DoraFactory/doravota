@@ -21,6 +21,7 @@ import (
 	pqctypes "github.com/DoraFactory/doravota/x/pqcauth/types"
 	abci "github.com/cometbft/cometbft/abci/types"
 	tmproto "github.com/cometbft/cometbft/proto/tendermint/types"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
 	upgrade "github.com/cosmos/cosmos-sdk/x/upgrade"
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
@@ -34,7 +35,7 @@ func TestVersionedUpgradeHandlerRegistration(t *testing.T) {
 	instance := app.New(log.NewNopLogger(), db, nil, true, map[int64]bool{},
 		simulationHome(t, opts), 0, app.MakeEncodingConfig(), opts,
 		baseapp.SetChainID("upgrade-name-test"))
-	for _, name := range []string{"0.3.1", "0.4.0", "0.4.2", "0.4.3", "0.4.4", "0.5.0", "v1.0.0", "v1.0.1", "v1.1.0", "v1.2.0"} {
+	for _, name := range []string{"0.3.1", "0.4.0", "0.4.2", "0.4.3", "0.4.4", "0.5.0", "v1.0.0", "v1.0.1", "v1.1.0", "v1.2.0", app.PQCSLHUpgradeName} {
 		require.True(t, instance.UpgradeKeeper.HasHandler(name), name)
 	}
 	require.False(t, instance.UpgradeKeeper.HasHandler("wasm-retirement"))
@@ -47,7 +48,7 @@ func TestVersionedUpgradeHandlerRegistration(t *testing.T) {
 // A completed legacy upgrade must pass the SDK downgrade check without
 // re-running its handler or changing the module version map.
 func TestCompletedLegacyUpgradeRemainsRecognized(t *testing.T) {
-	for _, name := range []string{"0.3.1", "0.4.0", "0.4.2", "0.4.3", "0.4.4", "v1.0.0", "v1.0.1", "v1.1.0", "v1.2.0"} {
+	for _, name := range []string{"0.3.1", "0.4.0", "0.4.2", "0.4.3", "0.4.4", "v1.0.0", "v1.0.1", "v1.1.0", "v1.2.0", app.PQCSLHUpgradeName} {
 		t.Run(name, func(t *testing.T) {
 			a := policyTestApp(t)
 			ctx := a.NewContextLegacy(true, tmproto.Header{}).WithHeaderInfo(header.Info{Height: 101})
@@ -128,18 +129,25 @@ func TestPQCValidationUpgradeBoundary(t *testing.T) {
 }
 
 func TestPQCValidationRequiresMarkerInUpgradeBlock(t *testing.T) {
-	a := newPQCChain(t).app
-	ctx := a.NewNextBlockContext(tmproto.Header{ChainID: "policy-test", Height: 20}).WithHeaderInfo(header.Info{Height: 20})
-	ctx.KVStore(a.GetKey(upgradetypes.StoreKey)).Delete([]byte("vota/pqcauth/validation/v1.2.0"))
-	plan := upgradetypes.Plan{Name: app.PQCValidationUpgradeName, Height: 21}
-	require.NoError(t, a.UpgradeKeeper.ScheduleUpgrade(ctx, plan))
-	// A handler reporting success without writing the marker must fail at H.
-	a.UpgradeKeeper.SetUpgradeHandler(plan.Name, func(_ context.Context, _ upgradetypes.Plan, versions module.VersionMap) (module.VersionMap, error) {
-		return versions, nil
-	})
-	ctx = ctx.WithBlockHeight(plan.Height).WithHeaderInfo(header.Info{Height: plan.Height})
-	_, err := a.PreBlocker(ctx, nil)
-	require.ErrorContains(t, err, "activation marker missing after pre-block")
+	for _, tc := range []struct{ name, marker string }{
+		{app.PQCValidationUpgradeName, "vota/pqcauth/validation/v1.2.0"},
+		{app.PQCSLHUpgradeName, "vota/pqcauth/validation/slh-dsa-sha2-128s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newPQCChain(t).app
+			ctx := a.NewNextBlockContext(tmproto.Header{ChainID: "policy-test", Height: 20}).WithHeaderInfo(header.Info{Height: 20})
+			ctx.KVStore(a.GetKey(upgradetypes.StoreKey)).Delete([]byte(tc.marker))
+			plan := upgradetypes.Plan{Name: tc.name, Height: 21}
+			require.NoError(t, a.UpgradeKeeper.ScheduleUpgrade(ctx, plan))
+			// A handler reporting success without writing the marker must fail at H.
+			a.UpgradeKeeper.SetUpgradeHandler(plan.Name, func(_ context.Context, _ upgradetypes.Plan, versions module.VersionMap) (module.VersionMap, error) {
+				return versions, nil
+			})
+			ctx = ctx.WithBlockHeight(plan.Height).WithHeaderInfo(header.Info{Height: plan.Height})
+			_, err := a.PreBlocker(ctx, nil)
+			require.ErrorContains(t, err, tc.name+" activation marker missing after pre-block")
+		})
+	}
 }
 
 func TestPQCValidationRequiresInitializedParams(t *testing.T) {
@@ -178,16 +186,96 @@ func TestPQCSLHUpgradeRequiresScheduledHeightAndCalibratedFloor(t *testing.T) {
 	_, err = a.PreBlocker(ctx, nil)
 	require.ErrorContains(t, err, app.PQCSLHUpgradeName)
 	ctx = ctx.WithBlockHeight(plan.Height).WithHeaderInfo(header.Info{Height: plan.Height})
-	_, err = a.PreBlocker(ctx, nil)
 	if pqctypes.MinimumSLHVerificationGas == 0 {
+		_, err = a.PreBlocker(ctx, nil)
 		require.ErrorContains(t, err, "calibrated")
 		require.Equal(t, before, a.PQCAuthKeeper.GetParams(ctx))
 		return
 	}
+	limited, _ := ctx.CacheContext()
+	budget := limited.ConsensusParams()
+	budget.Block = &tmproto.BlockParams{MaxGas: 3_000_000}
+	limited = limited.WithConsensusParams(budget)
+	auth := a.AccountKeeper.GetParams(limited)
+	auth.TxSizeCostPerByte = 100 // fits at default prices, fails at the on-chain price
+	require.NoError(t, a.AccountKeeper.Params.Set(limited, auth))
+	_, err = a.PreBlocker(limited, nil)
+	require.ErrorContains(t, err, "block max_gas")
+	require.Equal(t, before, a.PQCAuthKeeper.GetParams(limited))
+	require.False(t, limited.KVStore(a.GetKey(upgradetypes.StoreKey)).Has([]byte("vota/pqcauth/validation/slh-dsa-sha2-128s")))
+	pending, err := a.UpgradeKeeper.GetUpgradePlan(limited)
+	require.NoError(t, err)
+	require.Equal(t, plan, pending)
+	done, err := a.UpgradeKeeper.GetDoneHeight(limited, plan.Name)
+	require.NoError(t, err)
+	require.Zero(t, done)
+	_, err = a.PreBlocker(ctx, nil)
+
 	require.NoError(t, err)
 	before.SlhVerificationGasFloor = pqctypes.MinimumSLHVerificationGas
 	require.Equal(t, before, a.PQCAuthKeeper.GetParams(ctx))
-	done, err := a.UpgradeKeeper.GetDoneHeight(ctx, plan.Name)
+	done, err = a.UpgradeKeeper.GetDoneHeight(ctx, plan.Name)
 	require.NoError(t, err)
 	require.Equal(t, plan.Height, done)
+}
+
+func TestSLHUpgradeRestartBoundary(t *testing.T) {
+	const marker = "vota/pqcauth/validation/slh-dsa-sha2-128s"
+	for _, tc := range []struct {
+		name       string
+		planHeight int64
+		skip       bool
+	}{
+		{"early", 3, false},
+		{"skip", 2, true},
+		{"at-height", 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			opts := simtestutil.AppOptionsMap{}
+			home := simulationHome(t, opts)
+			open := func(skip map[int64]bool) *app.App {
+				db, err := dbm.NewDB("upgrade", dbm.GoLevelDBBackend, dir)
+				require.NoError(t, err)
+				return app.New(log.NewNopLogger(), db, nil, false, skip, home, 0,
+					app.MakeEncodingConfig(), opts, baseapp.SetChainID("policy-test"))
+			}
+			old := open(nil)
+			// Commit the state that the preceding binary would leave on disk.
+			old.SetEndBlocker(func(ctx sdk.Context) (sdk.EndBlock, error) {
+				end, err := old.EndBlocker(ctx)
+				if err != nil {
+					return end, err
+				}
+				ctx.KVStore(old.GetKey(upgradetypes.StoreKey)).Delete([]byte(marker))
+				return end, old.UpgradeKeeper.ScheduleUpgrade(ctx, upgradetypes.Plan{Name: app.PQCSLHUpgradeName, Height: tc.planHeight})
+			})
+			require.NoError(t, old.LoadLatestVersion())
+			c := newPQCChainOnApp(t, old, -1)
+			require.NoError(t, old.Close())
+
+			c.app = open(map[int64]bool{tc.planHeight: tc.skip})
+			err := c.app.LoadLatestVersion()
+			if tc.skip || c.height+1 != tc.planHeight {
+				require.ErrorContains(t, err, app.PQCSLHUpgradeName)
+				require.NoError(t, c.app.Close())
+				return
+			}
+			require.NoError(t, err)
+			require.Zero(t, c.app.PQCAuthKeeper.GetParams(c.app.NewContext(true)).SlhVerificationGasFloor)
+			c.block(t, nil)
+			require.NoError(t, c.app.Close())
+
+			c.app = open(nil)
+			defer func() { require.NoError(t, c.app.Close()) }()
+			require.NoError(t, c.app.LoadLatestVersion())
+			ctx := c.app.NewContext(true)
+			require.True(t, ctx.KVStore(c.app.GetKey(upgradetypes.StoreKey)).Has([]byte(marker)))
+			require.Equal(t, pqctypes.MinimumSLHVerificationGas, c.app.PQCAuthKeeper.GetParams(ctx).SlhVerificationGasFloor)
+			done, err := c.app.UpgradeKeeper.GetDoneHeight(ctx, app.PQCSLHUpgradeName)
+			require.NoError(t, err)
+			require.Equal(t, tc.planHeight, done)
+			c.block(t, nil)
+		})
+	}
 }

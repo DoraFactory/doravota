@@ -3,6 +3,7 @@ package app_test
 import (
 	"io"
 	"testing"
+	"time"
 
 	"github.com/DoraFactory/doravota/app"
 	pqcauth "github.com/DoraFactory/doravota/x/pqcauth"
@@ -17,10 +18,17 @@ import (
 )
 
 func TestPendingRotationAtSLHUpgrade(t *testing.T) {
-	c := newPQCChain(t)
+	params := pqctypes.DefaultParams()
+	params.GovernanceSafetyDelayBlocks = 4
+	c := newPQCChain(t, params)
 	old, next := reviewEnroll(t, c)
 	owner := sdk.AccAddress(c.key.PubKey().Address())
-	ctx := c.app.NewNextBlockContext(tmproto.Header{Height: c.height + 1, ChainID: "policy-test"})
+	voteHeight := c.height + 1
+	ctx := c.app.NewNextBlockContext(tmproto.Header{Height: voteHeight, ChainID: "policy-test", Time: c.stamp.Add(time.Duration(voteHeight) * time.Second)})
+	request := c.app.PQCAuthKeeper.GetParams(ctx)
+	request.VerificationGas = pqctypes.MinimumSLHVerificationGas + 100
+	seedPQCReadyProposal(t, c, ctx, 10, &pqctypes.MsgUpdateParams{Authority: c.app.PQCAuthKeeper.Authority(), Params: request})
+	priceHeight := voteHeight + int64(params.GovernanceSafetyDelayBlocks)
 	upgradeHeight := c.height + 2
 	require.NoError(t, c.app.UpgradeKeeper.ScheduleUpgrade(ctx, upgradetypes.Plan{Name: app.PQCSLHUpgradeName, Height: upgradeHeight}))
 	c.app.SimWriteState()
@@ -31,14 +39,32 @@ func TestPendingRotationAtSLHUpgrade(t *testing.T) {
 	policy, ok := c.app.PQCAuthKeeper.GetAccountPolicy(before, owner)
 	require.True(t, ok)
 	require.EqualValues(t, upgradeHeight, policy.PendingEffectiveHeight)
-	require.Zero(t, c.app.PQCAuthKeeper.GetParams(before).SlhVerificationGasFloor)
+	queued := c.app.PQCAuthKeeper.GetParams(before)
+	require.Zero(t, queued.SlhVerificationGasFloor)
+	require.NotNil(t, queued.Pending)
+	require.EqualValues(t, priceHeight, queued.PendingActivationHeight)
+	require.Equal(t, request.VerificationGas, queued.Pending.VerificationGas)
 	// Mirror the absence of the new binary marker on a pre-upgrade store.
 	ctx = c.app.NewNextBlockContext(tmproto.Header{Height: upgradeHeight, ChainID: "policy-test"})
 	ctx.KVStore(c.app.GetKey(upgradetypes.StoreKey)).Delete([]byte("vota/pqcauth/validation/slh-dsa-sha2-128s"))
 	c.app.SimWriteState()
 	c.block(t, nil)
 	ctx = c.app.NewContext(true).WithBlockHeight(upgradeHeight)
-	require.Equal(t, pqctypes.MinimumSLHVerificationGas, c.app.PQCAuthKeeper.GetParams(ctx).SlhVerificationGasFloor)
+	assertPrices := func(mlPrice, slhPrice uint64) {
+		t.Helper()
+		stored := c.app.PQCAuthKeeper.GetParams(c.app.NewContext(true))
+		require.Equal(t, pqctypes.MinimumSLHVerificationGas, stored.SlhVerificationGasFloor)
+		ml, err := stored.VerificationGasFor(pqctypes.Algorithm_ALGORITHM_ML_DSA_65)
+		require.NoError(t, err)
+		require.Equal(t, mlPrice, ml)
+		slh, err := stored.VerificationGasFor(pqctypes.Algorithm_ALGORITHM_SLH_DSA_SHA2_128S)
+		require.NoError(t, err)
+		require.Equal(t, slhPrice, slh)
+	}
+	upgraded := c.app.PQCAuthKeeper.GetParams(ctx)
+	require.Equal(t, queued.Pending, upgraded.Pending)
+	require.Equal(t, queued.PendingActivationHeight, upgraded.PendingActivationHeight)
+	assertPrices(params.VerificationGas, pqctypes.MinimumSLHVerificationGas)
 	key, activePolicy, ok := c.app.PQCAuthKeeper.GetActiveSigningKey(ctx, owner)
 	require.True(t, ok)
 	require.EqualValues(t, 3, key.KeyId)
@@ -48,6 +74,12 @@ func TestPendingRotationAtSLHUpgrade(t *testing.T) {
 	require.NotZero(t, bad.Code)
 	r = c.block(t, c.tx(t, c.key, next, msg))
 	require.Zero(t, r.Code, r.Log)
+	for c.height < priceHeight {
+		assertPrices(params.VerificationGas, pqctypes.MinimumSLHVerificationGas)
+		c.block(t, nil)
+	}
+	assertPrices(request.VerificationGas, request.VerificationGas)
+	require.Nil(t, c.app.PQCAuthKeeper.GetParams(c.app.NewContext(true)).Pending)
 }
 
 func TestSLHRecoverySurvivesGenesisAndSnapshot(t *testing.T) {
@@ -87,6 +119,10 @@ func TestSLHRecoverySurvivesGenesisAndSnapshot(t *testing.T) {
 	_, err = restored.InitChain(&abci.RequestInitChain{ChainId: "policy-test", InitialHeight: exported.Height, Time: c.stamp, ConsensusParams: &exported.ConsensusParams, AppStateBytes: exported.AppState})
 	require.NoError(t, err)
 	compare(restored, restored.NewContext(false))
+	importedChain := *c
+	importedChain.app = restored
+	importedChain.block(t, nil)
+	require.Equal(t, exported.Height, restored.LastBlockHeight())
 
 	target := policyTestApp(t)
 	chunks := make(chan io.ReadCloser)
@@ -107,4 +143,8 @@ func TestSLHRecoverySurvivesGenesisAndSnapshot(t *testing.T) {
 	require.NoError(t, <-streamErr)
 	require.Equal(t, c.app.LastCommitID(), target.LastCommitID())
 	compare(target, target.NewUncachedContext(true, tmproto.Header{ChainID: "policy-test", Height: height}))
+	snapshotChain := *c
+	snapshotChain.app = target
+	snapshotChain.block(t, nil)
+	require.Equal(t, height+1, target.LastBlockHeight())
 }

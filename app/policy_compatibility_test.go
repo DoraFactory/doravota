@@ -88,35 +88,56 @@ func TestSDKProposalPolicyWithoutBridgeOverrides(t *testing.T) {
 func int64Ptr(n int64) *int64 { return &n }
 
 func TestInitChainPreservesConsensusGas(t *testing.T) {
-	for _, floor := range []uint64{0, pqctypes.MinimumSLHVerificationGas} {
-		for _, gas := range []int64{-1, 0, 600_000_000} {
-			t.Run(fmt.Sprintf("floor=%d/gas=%d", floor, gas), func(t *testing.T) {
-				a := policyTestApp(t)
-				pub := ed25519.GenPrivKey().PubKey()
-				valSet := tmtypes.NewValidatorSet([]*tmtypes.Validator{tmtypes.NewValidator(pub, 1)})
-				genesis, err := simtestutil.GenesisStateWithValSet(a.AppCodec(), app.NewDefaultGenesisState(a.AppCodec()), valSet,
-					[]authtypes.GenesisAccount{authtypes.NewBaseAccountWithAddress(sdk.AccAddress(pub.Address()))})
-				require.NoError(t, err)
-				p := pqctypes.DefaultGenesisState()
-				p.Params.SlhVerificationGasFloor = floor
-				genesis[pqctypes.ModuleName] = a.AppCodec().MustMarshalJSON(p)
-				raw, err := json.Marshal(genesis)
-				require.NoError(t, err)
-				cp := tmtypes.DefaultConsensusParams().ToProto()
-				cp.Block.MaxGas = gas
-				response, err := a.InitChain(&abci.RequestInitChain{
-					ChainId: "policy-test", InitialHeight: 1, Time: time.Unix(1_700_000_000, 0),
-					ConsensusParams: &cp, AppStateBytes: raw,
-				})
-				if floor > 0 && gas == 0 {
-					require.ErrorContains(t, err, "SLH genesis capacity")
-					return
-				}
-				require.NoError(t, err)
-				require.Nil(t, response.ConsensusParams, "no application override of the supplied genesis consensus parameters")
-				require.Equal(t, cp, a.GetConsensusParams(a.NewContext(false)))
+	const bytePrice = 19
+	const pendingPrice = 2 * pqctypes.MinimumSLHVerificationGas
+	// Published lifecycle allowances with the custom genesis auth byte price.
+	const budget = int64(3*pendingPrice + 32*1024*bytePrice + 2*1000 + 128*1000 + 64*1024*3 + 32*2000 + 32*1024*30)
+	for _, tc := range []struct {
+		floor    uint64
+		gas      int64
+		rejected bool
+	}{
+		{0, -1, false}, {0, 0, false}, {0, 600_000_000, false},
+		{pqctypes.MinimumSLHVerificationGas, -1, false},
+		{pqctypes.MinimumSLHVerificationGas, 0, true},
+		{pqctypes.MinimumSLHVerificationGas, budget - 1, true},
+		{pqctypes.MinimumSLHVerificationGas, budget, false},
+	} {
+		t.Run(fmt.Sprintf("floor=%d/gas=%d", tc.floor, tc.gas), func(t *testing.T) {
+			a := policyTestApp(t)
+			pub := ed25519.GenPrivKey().PubKey()
+			valSet := tmtypes.NewValidatorSet([]*tmtypes.Validator{tmtypes.NewValidator(pub, 1)})
+			genesis, err := simtestutil.GenesisStateWithValSet(a.AppCodec(), app.NewDefaultGenesisState(a.AppCodec()), valSet,
+				[]authtypes.GenesisAccount{authtypes.NewBaseAccountWithAddress(sdk.AccAddress(pub.Address()))})
+			require.NoError(t, err)
+			p := pqctypes.DefaultGenesisState()
+			p.Params.SlhVerificationGasFloor = tc.floor
+			if tc.floor != 0 {
+				pending := p.Params.AsScheduled()
+				pending.VerificationGas = pendingPrice
+				p.Params.Pending, p.Params.PendingActivationHeight = &pending, 10
+				var auth authtypes.GenesisState
+				a.AppCodec().MustUnmarshalJSON(genesis[authtypes.ModuleName], &auth)
+				auth.Params.TxSizeCostPerByte = bytePrice
+				genesis[authtypes.ModuleName] = a.AppCodec().MustMarshalJSON(&auth)
+			}
+			genesis[pqctypes.ModuleName] = a.AppCodec().MustMarshalJSON(p)
+			raw, err := json.Marshal(genesis)
+			require.NoError(t, err)
+			cp := tmtypes.DefaultConsensusParams().ToProto()
+			cp.Block.MaxGas = tc.gas
+			response, err := a.InitChain(&abci.RequestInitChain{
+				ChainId: "policy-test", InitialHeight: 1, Time: time.Unix(1_700_000_000, 0),
+				ConsensusParams: &cp, AppStateBytes: raw,
 			})
-		}
+			if tc.rejected {
+				require.ErrorContains(t, err, "SLH genesis capacity")
+				return
+			}
+			require.NoError(t, err)
+			require.Nil(t, response.ConsensusParams, "no application override of the supplied genesis consensus parameters")
+			require.Equal(t, cp, a.GetConsensusParams(a.NewContext(false)))
+		})
 	}
 }
 

@@ -74,3 +74,44 @@ func TestSLHGovernanceReservesLifecycleGas(t *testing.T) {
 	require.ErrorIs(t, err, types.ErrInvalidParams)
 	require.Equal(t, p, k.GetParams(ctx))
 }
+
+func TestGovernancePreservesSLHFloor(t *testing.T) {
+	// Use a valid non-minimum floor so both an increase and a decrease are
+	// independently valid genesis prices but forbidden governance changes.
+	const floor = types.MinimumSLHVerificationGas + 1
+	for _, emergency := range []bool{false, true} {
+		k, ctx := setupKeeper(t, 10)
+		p := types.DefaultParams()
+		requested := p
+		requested.SlhVerificationGasFloor = floor
+		update := &types.MsgUpdateParams{Authority: k.Authority(), Params: requested, EmergencyOnly: emergency}
+		require.NoError(t, k.SetParams(ctx, p))
+		_, err := NewMsgServer(k).UpdateParams(ctx, update)
+		require.ErrorContains(t, err, "floor is immutable")
+		require.Equal(t, p, k.GetParams(ctx), "governance cannot enable SLH on a legacy chain")
+
+		p.SlhVerificationGasFloor = floor
+		require.NoError(t, k.SetParams(ctx, p))
+		if emergency {
+			update.Params.EmergencyMode = types.EmergencyMode_EMERGENCY_MODE_PAUSE_NEW_KEYS
+		} else {
+			update.Params.EnforcementMode = types.EnforcementMode_ENFORCEMENT_MODE_REQUIRED_FOR_REGISTERED
+		}
+		for _, price := range []uint64{floor + 1, floor - 1} {
+			update.Params.SlhVerificationGasFloor = price
+			_, err := NewMsgServer(k).UpdateParams(ctx, update)
+			require.ErrorContains(t, err, "floor is immutable")
+			require.Equal(t, p, k.GetParams(ctx))
+		}
+		update.Params.SlhVerificationGasFloor = 0 // omitted in the protobuf used by older clients
+		res, err := NewMsgServer(k).UpdateParams(ctx, update)
+		require.NoError(t, err)
+		require.Greater(t, res.ActivationHeight, uint64(ctx.BlockHeight()))
+		require.Equal(t, floor, k.GetParams(ctx).SlhVerificationGasFloor)
+		effective, err := k.NormalizeParams(ctx.WithBlockHeight(int64(res.ActivationHeight)))
+		require.NoError(t, err)
+		require.Equal(t, floor, effective.SlhVerificationGasFloor)
+		require.Equal(t, update.Params.EnforcementMode, effective.EnforcementMode)
+		require.Equal(t, update.Params.EmergencyMode, effective.EmergencyMode)
+	}
+}
