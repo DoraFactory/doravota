@@ -7,6 +7,7 @@ evidence, stops only children it started. Throughput is NOT a hardware guarantee
 """
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import datetime
 import hashlib
 import importlib.util
@@ -14,6 +15,7 @@ import json
 import math
 import os
 from pathlib import Path
+from queue import SimpleQueue
 import select
 import socket
 import subprocess
@@ -214,7 +216,7 @@ def record_results_error(r, height, error, body, truncated, retryable, deadline,
         log.write(json.dumps(record) + "\n")
 
 
-def read_finalized_block(r, height, deadline, *, now=time.monotonic, sleep=time.sleep):
+def read_finalized_block(r, height, deadline, *, now=time.monotonic, sleep=time.sleep, check_workers=lambda: None):
     """Read one complete height, or fail without advancing the caller's cursor."""
     remaining = deadline - now()
     if remaining <= 0:
@@ -227,6 +229,7 @@ def read_finalized_block(r, height, deadline, *, now=time.monotonic, sleep=time.
         raise ValueError(f"invalid block transaction list at {height}")
     expected = len(transactions or [])
     while True:
+        check_workers()
         remaining = deadline - now()
         if remaining <= 0:
             raise TimeoutError(f"deadline waiting for execution results at height {height}")
@@ -260,6 +263,206 @@ def read_finalized_block(r, height, deadline, *, now=time.monotonic, sleep=time.
             r.save(f"failed-transactions-{height}", receipt)
             raise ValueError(f"failed transaction at height {height}")
         return block, receipt
+
+
+def tx_hash(encoded):
+    return hashlib.sha256(base64.b64decode(encoded, validate=True)).hexdigest().upper()
+
+
+def broadcast(r, count, target_tps, all_pools, stop, starts):
+    """Submit each signed fixture once per intended pool, preserving account sequence."""
+    admissions = {}
+    begin = time.monotonic()
+    with (r.evidence / "load-txs.jsonl").open() as txs, (r.evidence / "admission.jsonl").open("w") as log:
+        for index, line in enumerate(txs):
+            tx = json.loads(line)
+            digest = tx_hash(tx["tx"])
+            if index >= count or digest != tx["hash"] or digest in admissions:
+                raise ValueError(f"unexpected, mismatched or duplicate fixture at index {index}: {digest}")
+            payload = json.dumps({"jsonrpc": "2.0", "id": index, "method": "broadcast_tx_sync",
+                                  "params": {"tx": tx["tx"]}}).encode()
+            if target_tps:
+                stop.wait(max(0, begin + index / target_tps - time.monotonic()))
+            for node in range(4 if all_pools else 1):
+                if stop.is_set():
+                    raise InterruptedError("broadcast stopped by observer")
+                req = urllib.request.Request(f"http://127.0.0.1:{r.base + 100*node}/", payload,
+                                             {"Content-Type": "application/json"})
+                record = {"index": index, "hash": digest, "node": node, "bytes": tx["bytes"]}
+                start = time.monotonic()
+                record["broadcast_start_monotonic"] = start
+                if node == 0:
+                    starts.put((digest, start))
+                try:
+                    with urllib.request.urlopen(req, timeout=30) as response:
+                        data = json.load(response)
+                    end = time.monotonic()
+                    record.update(response=data, broadcast_response_monotonic=end, seconds=end - start)
+                    if "result" not in data:
+                        raise ValueError(f"broadcast RPC failed for {digest} on node {node}: {data}")
+                    if int(data["result"]["code"]) != 0:
+                        raise ValueError(f"CheckTx rejected {digest} on node {node}: {data['result']}")
+                    if data["result"]["hash"].upper() != digest:
+                        raise ValueError(f"broadcast hash mismatch for {digest} on node {node}")
+                except Exception as error:
+                    record.update(error=repr(error), error_monotonic=time.monotonic())
+                    raise
+                finally:
+                    log.write(json.dumps(record) + "\n")
+                if node == 0:
+                    admissions[digest] = (start, end)
+            if (index + 1) % 500 == 0:
+                print("admitted", index + 1, "seconds", round(time.monotonic() - begin, 2), flush=True)
+    if len(admissions) != count:
+        raise ValueError(f"admitted {len(admissions)}/{count} fixtures")
+    return admissions, time.monotonic()
+
+
+def rss_sample(r):
+    by_node = {}
+    for node in range(4):
+        path = Path(f"/proc/{r.processes[node].pid}/status")
+        for line in path.read_text().splitlines():
+            if line.startswith("VmRSS:"):
+                by_node[node] = int(line.split()[1]) * 1024
+                break
+        else:
+            raise ValueError(f"missing VmRSS in {path}")
+    return {"sample_monotonic": time.monotonic(), "rss_bytes_by_node": by_node, "total_bytes": sum(by_node.values())}
+
+
+def track_rss(r, stop, initial):
+    peak = initial["total_bytes"]
+    with (r.evidence / "rss.jsonl").open("w") as log:
+        log.write(json.dumps(initial) + "\n")
+        while True:
+            finished = stop.wait(.5)
+            sample = rss_sample(r)
+            peak = max(peak, sample["total_bytes"])
+            log.write(json.dumps(sample) + "\n")
+            if finished:
+                break
+    return peak
+
+
+def observe_blocks(r, args, height, sender, rss, drain_start, starts):
+    blocks, confirmed, pending = [], {}, {}
+
+    def check_workers():
+        if rss.done():
+            rss.result()
+        if sender is not None and sender.done():
+            sender.result()
+
+    with (r.evidence / "confirmations.jsonl").open("w") as log:
+        while len(confirmed) < args.count:
+            check_workers()
+            if drain_start is None and sender.done():
+                _, drain_start = sender.result()
+            now = time.monotonic()
+            deadline = (now if drain_start is None else drain_start) + args.timeout
+            if now >= deadline:
+                raise TimeoutError(f"observed {len(confirmed)}/{args.count} confirmed before drain deadline")
+            status = r.rpc("status", timeout=min(5, deadline - now))
+            current = int(status["sync_info"]["latest_block_height"])
+            if height == current:
+                time.sleep(min(.25, max(0, deadline - time.monotonic())))
+                continue
+            if height > current:
+                raise ValueError(f"node height regressed from {height} to {current}")
+            while height < current:
+                block, receipt = read_finalized_block(r, height + 1, deadline, check_workers=check_workers)
+                observed = time.monotonic()
+                height += 1
+                outcomes = receipt["txs_results"] or []
+                while not starts.empty():
+                    digest, start = starts.get_nowait()
+                    pending[digest] = start
+                for encoded in block["data"]["txs"] or []:
+                    digest = tx_hash(encoded)
+                    if digest not in pending:
+                        raise ValueError(f"unexpected or duplicate committed transaction {digest} at {height}")
+                    start = pending.pop(digest)
+                    confirmed[digest] = observed
+                    log.write(json.dumps({"hash": digest, "height": height, "broadcast_start_monotonic": start,
+                                          "confirmation_observed_monotonic": observed,
+                                          "confirmation_latency_seconds": observed - start}) + "\n")
+                blocks.append({"height": height, "time": block["header"]["time"], "timestamp": block_time(block),
+                               "transactions": len(outcomes), "signature_verifications": len(outcomes) * args.signers,
+                               "gas_used": sum(int(x["gas_used"]) for x in outcomes)})
+                print("block", height, "committed", len(confirmed), flush=True)
+                if len(confirmed) >= args.count:
+                    break
+    r.save("loaded-blocks", blocks)
+    return blocks, confirmed
+
+
+def observed_metrics(admissions, confirmed):
+    if admissions.keys() != confirmed.keys():
+        raise ValueError(f"confirmation hash mismatch: {len(admissions.keys() - confirmed.keys())} missing, "
+                         f"{len(confirmed.keys() - admissions.keys())} unexpected")
+    latencies = [confirmed[digest] - start for digest, (start, _) in admissions.items()]
+    if min(latencies) < 0:
+        raise ValueError("confirmation observed before transaction broadcast")
+    first = min(start for start, _ in admissions.values())
+    last_response = max(end for _, end in admissions.values())
+    last_confirmed = max(confirmed.values())
+    return {"admission_seconds": last_response - first, "broadcast_tps": len(admissions) / (last_response - first),
+            "confirmation_observation_seconds": last_confirmed - first,
+            "confirmed_tps_over_observed_run": len(confirmed) / (last_confirmed - first),
+            "confirmation_latency_p50_seconds": percentile(latencies, .50),
+            "confirmation_latency_p95_seconds": percentile(latencies, .95),
+            "confirmation_latency_p99_seconds": percentile(latencies, .99),
+            "drain_seconds": max(0, last_confirmed - last_response)}
+
+
+def measure_load(r, args, gate, start_height, result):
+    stop = threading.Event()
+    starts = SimpleQueue()
+    sender = None
+    drain_start = None
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        try:
+            if not args.target_tps:
+                admissions, end = broadcast(r, args.count, None, args.all_validator_pools, stop, starts)
+                pool = r.rpc("num_unconfirmed_txs")
+                if int(pool["n_txs"]) != args.count:
+                    raise ValueError(f"incomplete node0 prefill: {pool}")
+                r.save("full-mempool", pool)
+                if args.all_validator_pools:
+                    r.save("isolated-full-pools", verify_isolated_pools(r, start_height, args.count))
+                    gate.resume()
+                else:
+                    for i in (1, 2, 3):
+                        r.start(i)
+                drain_start = time.monotonic()
+            # Capture all four nodes before the first live RPC, then sample even
+            # while admissions, block reads or result persistence retries block.
+            result["rss_sample_window"] = (
+                "before first live broadcast through completion of admission and confirmation observation"
+                if args.target_tps else "after offline prefill and quorum release through confirmation observation"
+            )
+            rss = workers.submit(track_rss, r, stop, rss_sample(r))
+            if args.target_tps:
+                sender = workers.submit(broadcast, r, args.count, args.target_tps, False, stop, starts)
+            blocks, confirmed = observe_blocks(r, args, start_height, sender, rss, drain_start, starts)
+            if sender is not None:
+                admissions, end = sender.result()
+                result.update(observed_metrics(admissions, confirmed))
+                result["confirmation_tps_scope"] = (
+                    "first node0 broadcast start to last successful block result observed locally, monotonic seconds"
+                )
+            else:
+                if admissions.keys() != confirmed.keys():
+                    raise ValueError("prefill confirmation hash mismatch")
+                start = min(t[0] for t in admissions.values())
+                result.update(admission_seconds=end - start, broadcast_tps=args.count / (end - start),
+                              drain_seconds=max(confirmed.values()) - drain_start)
+            result["admission_p95_seconds"] = percentile([end - start for start, end in admissions.values()], .95)
+        finally:
+            stop.set()
+    return blocks, len(confirmed), rss.result()
 
 
 def main():
@@ -367,88 +570,7 @@ def main():
         start_height = r.height()
         if args.all_validator_pools:
             r.save("isolated-empty-pools", verify_isolated_pools(r, start_height, 0))
-        admissions = []
-        pending_hashes = set()
-        begin = time.monotonic()
-        url = f"http://127.0.0.1:{r.base}/"
-        with (r.evidence / "load-txs.jsonl").open() as txs, (r.evidence / "admission.jsonl").open("w") as logs:
-            for index, line in enumerate(txs):
-                tx = json.loads(line)
-                req = urllib.request.Request(url, json.dumps({"jsonrpc": "2.0", "id": index,
-                    "method": "broadcast_tx_sync", "params": {"tx": tx["tx"]}}).encode(), {"Content-Type": "application/json"})
-                if args.target_tps:
-                    time.sleep(max(0, begin + index / args.target_tps - time.monotonic()))
-                before = time.monotonic()
-                with urllib.request.urlopen(req, timeout=30) as response:
-                    data = json.load(response)
-                elapsed = time.monotonic() - before
-                record = {"index": index, "seconds": elapsed, "bytes": tx["bytes"], "response": data}
-                logs.write(json.dumps(record) + "\n")
-                assert "result" in data and int(data["result"]["code"]) == 0, record
-                assert data["result"]["hash"].upper() == tx["hash"], record
-                pending_hashes.add(tx["hash"])
-                admissions.append(elapsed)
-                if args.all_validator_pools:
-                    # Same signed bytes, same sequence order, distinct local pools.
-                    for node in (1, 2, 3):
-                        other = urllib.request.Request(f"http://127.0.0.1:{r.base + 100*node}/",
-                                                       req.data, {"Content-Type": "application/json"})
-                        with urllib.request.urlopen(other, timeout=30) as response:
-                            reply = json.load(response)
-                        logs.write(json.dumps({"index": index, "node": node, "response": reply}) + "\n")
-                        assert "result" in reply and int(reply["result"]["code"]) == 0, reply
-                if (index + 1) % 500 == 0:
-                    print("admitted", index + 1, "seconds", round(time.monotonic() - begin, 2), flush=True)
-        if not args.target_tps:
-            assert int(r.rpc("num_unconfirmed_txs")["n_txs"]) == args.count
-        result["admission_seconds"] = time.monotonic() - begin
-        result["broadcast_tps"] = args.count / result["admission_seconds"]
-        result["admission_p95_seconds"] = percentile(admissions, .95)
-        r.save("full-mempool", r.rpc("num_unconfirmed_txs"))
-        if args.all_validator_pools:
-            r.save("isolated-full-pools", verify_isolated_pools(r, start_height, args.count))
-            gate.resume()
-        elif not args.target_tps:
-            for i in (1, 2, 3):
-                r.start(i)
-        drain_start = time.monotonic()
-        blocks = []
-        committed = 0
-        scanned = start_height
-        deadline = drain_start + args.timeout
-        peak_rss = 0
-        while committed < args.count:
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"committed {committed}/{args.count}")
-            current = r.height()
-            while scanned < current:
-                next_height = scanned + 1
-                block, receipt = read_finalized_block(r, next_height, deadline)
-                outcomes = receipt.get("txs_results") or []
-                for encoded in block["data"]["txs"] or []:
-                    tx_hash = hashlib.sha256(base64.b64decode(encoded, validate=True)).hexdigest().upper()
-                    if tx_hash not in pending_hashes:
-                        raise ValueError(f"unexpected or duplicate transaction {tx_hash} at {next_height}")
-                    pending_hashes.remove(tx_hash)
-                committed += len(outcomes)
-                blocks.append({"height": next_height, "time": block["header"]["time"], "timestamp": block_time(block),
-                               "transactions": len(outcomes), "signature_verifications": len(outcomes) * args.signers,
-                               "gas_used": sum(int(x["gas_used"]) for x in outcomes)})
-                r.save("loaded-blocks", blocks)
-                # Advance only after the matching complete results are validated.
-                scanned = next_height
-                print("block", scanned, "committed", committed, "pool", r.rpc("num_unconfirmed_txs")["n_txs"], flush=True)
-            total_rss = 0
-            for process in r.processes.values():
-                for line in Path(f"/proc/{process.pid}/status").read_text().splitlines():
-                    if line.startswith("VmRSS:"):
-                        total_rss += int(line.split()[1]) * 1024
-            peak_rss = max(peak_rss, total_rss)
-            time.sleep(.5)
-        assert committed == args.count and not pending_hashes
-        if args.target_tps:
-            result["confirmed_tps_over_observed_run"] = committed / (time.monotonic() - begin)
-        result["drain_seconds"] = time.monotonic() - drain_start
+        blocks, committed, peak_rss = measure_load(r, args, gate, start_height, result)
         r.agreement("final-four-validator-agreement")
         for address in generated["addresses"]:
             account = r.query("auth", "account", address)

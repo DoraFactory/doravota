@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 import urllib.error
@@ -61,6 +62,167 @@ class Node:
 
 
 class CapacityObserverTests(unittest.TestCase):
+    def fixture(self, *payloads):
+        rows = []
+        for raw in payloads:
+            encoded = capacity.base64.b64encode(raw).decode()
+            rows.append({"tx": encoded, "hash": capacity.tx_hash(encoded), "bytes": len(raw)})
+        Path(self.tmp.name, "load-txs.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+        return rows
+
+    def test_live_tracks_confirmations_and_rss_during_slow_admission(self):
+        tx, = self.fixture(b"slow callback")
+        r = Node(self.tmp.name, [])
+        r.base = 28657
+        issued = capacity.threading.Event()
+        observed = capacity.threading.Event()
+        captured_rss = capacity.threading.Event()
+
+        def sample(node):
+            value = 800 if issued.is_set() and not captured_rss.is_set() else 100
+            if value == 800:
+                captured_rss.set()
+            return {"sample_monotonic": capacity.time.monotonic(), "total_bytes": value}
+
+        def reply(request, timeout):
+            self.assertEqual(json.loads(request.data)["params"]["tx"], tx["tx"])
+            issued.set()
+            self.assertTrue(observed.wait(5), "observer did not finish during broadcast")
+            self.assertTrue(captured_rss.wait(5), "RSS not sampled during broadcast")
+            return io.BytesIO(json.dumps({"result": {"code": 0, "hash": tx["hash"]}}).encode())
+
+        def rpc(path, timeout):
+            if path == "status":
+                return {"sync_info": {"latest_block_height": 18 if issued.is_set() else 17}}
+            if path == "block?height=18":
+                return {"block": {"header": {"height": 18, "time": "2000-01-01T00:00:00Z"},
+                                  "data": {"txs": [tx["tx"]]}}}
+            self.assertEqual(path, "block_results?height=18")
+            return self.receipt
+
+        r.rpc = rpc
+        def save(name, value):
+            if name == "loaded-blocks":
+                observed.set()
+        r.save = save
+        args = SimpleNamespace(target_tps=100, count=1, signers=3, timeout=5)
+        result = {}
+        with patch.object(capacity, "rss_sample", side_effect=sample), \
+             patch.object(capacity.urllib.request, "urlopen", side_effect=reply) as send:
+            blocks, count, peak = capacity.measure_load(r, args, None, 17, result)
+        send.assert_called_once()
+        self.assertEqual((count, peak), (1, 800))
+        self.assertEqual(blocks[0]["timestamp"], 946684800)
+        admit = json.loads((r.evidence / "admission.jsonl").read_text())
+        confirmed = json.loads((r.evidence / "confirmations.jsonl").read_text())
+        self.assertEqual(admit["hash"], confirmed["hash"])
+        start, end = admit["broadcast_start_monotonic"], admit["broadcast_response_monotonic"]
+        when = confirmed["confirmation_observed_monotonic"]
+        self.assertEqual(confirmed["broadcast_start_monotonic"], start)
+        self.assertEqual(confirmed["confirmation_latency_seconds"], when - start)
+        self.assertLess(start, when)
+        self.assertLess(when, end)
+        self.assertEqual(result["confirmed_tps_over_observed_run"], 1 / (when - start))
+        self.assertEqual(result["broadcast_tps"], 1 / (end - start))
+        self.assertEqual(result["drain_seconds"], 0)
+        self.assertIn("before first live broadcast", result["rss_sample_window"])
+
+    def test_observed_run_joins_out_of_order_hashes_and_drops_trailing_work(self):
+        admissions = {"a": (10, 11), "b": (12, 14), "c": (16, 17)}
+        stats = capacity.observed_metrics(admissions, {"c": 21, "a": 13, "b": 23})
+        self.assertEqual(stats["confirmed_tps_over_observed_run"], 3 / 13)
+        self.assertEqual(stats["confirmation_latency_p95_seconds"], 11)
+        self.assertEqual(stats["drain_seconds"], 6)
+        with self.assertRaisesRegex(ValueError, "hash mismatch"):
+            capacity.observed_metrics(admissions, {"c": 21, "a": 13, "d": 23})
+        with self.assertRaisesRegex(ValueError, "before transaction broadcast"):
+            capacity.observed_metrics(admissions, {"c": 15, "a": 13, "b": 23})
+
+    def test_confirmation_percentiles_use_individual_hash_latencies(self):
+        admissions = {i: (100 + i, 101 + i) for i in range(1, 101)}
+        confirmed = {i: 100 + 2 * i for i in reversed(range(1, 101))}
+        stats = capacity.observed_metrics(admissions, confirmed)
+        for percentile in (50, 95, 99):
+            self.assertEqual(stats[f"confirmation_latency_p{percentile}_seconds"], percentile)
+
+    def test_broadcast_rejection_transport_failure_and_duplicate_never_resubmit(self):
+        r = Node(self.tmp.name, [])
+        r.base = 28657
+        cases = [(OSError("lost response"), OSError, "lost response"),
+                 ({"error": "unavailable"}, ValueError, "RPC failed"),
+                 ({"result": {"code": 7}}, ValueError, "CheckTx rejected"),
+                 ({"result": {"code": 0, "hash": "wrong"}}, ValueError, "hash mismatch")]
+        for reply, error, message in cases:
+            tx, = self.fixture(b"once")
+            with self.subTest(message=message), patch.object(capacity.urllib.request, "urlopen") as send:
+                if isinstance(reply, Exception):
+                    send.side_effect = reply
+                else:
+                    send.return_value = io.BytesIO(json.dumps(reply).encode())
+                with self.assertRaisesRegex(error, message):
+                    capacity.broadcast(r, 1, 100, False, capacity.threading.Event(), capacity.SimpleQueue())
+                send.assert_called_once()
+                record = json.loads((r.evidence / "admission.jsonl").read_text())
+                self.assertEqual(record["hash"], tx["hash"])
+                self.assertIn(message, record["error"])
+                self.assertGreaterEqual(record["error_monotonic"], record["broadcast_start_monotonic"])
+        tx, _ = self.fixture(b"once", b"once")
+        reply = io.BytesIO(json.dumps({"result": {"code": 0, "hash": tx["hash"]}}).encode())
+        with patch.object(capacity.urllib.request, "urlopen", return_value=reply) as send:
+            with self.assertRaisesRegex(ValueError, "duplicate fixture"):
+                capacity.broadcast(r, 2, None, False, capacity.threading.Event(), capacity.SimpleQueue())
+            send.assert_called_once()
+
+    def test_prefill_still_submits_same_order_once_to_each_requested_pool(self):
+        r = Node(self.tmp.name, [])
+        r.base = 28657
+        rows = self.fixture(b"first", b"second")
+        calls = []
+        def reply(request, timeout):
+            encoded = json.loads(request.data)["params"]["tx"]
+            calls.append((request.full_url, encoded))
+            return io.BytesIO(json.dumps({"result": {"code": 0, "hash": capacity.tx_hash(encoded)}}).encode())
+        for all_pools in (True, False):
+            with self.subTest(all_pools=all_pools), patch.object(capacity.urllib.request, "urlopen", side_effect=reply):
+                calls.clear()
+                records, _ = capacity.broadcast(r, 2, None, all_pools, capacity.threading.Event(), capacity.SimpleQueue())
+                self.assertEqual(list(records), [row["hash"] for row in rows])
+                self.assertEqual(calls, [(f"http://127.0.0.1:{28657 + 100*i}/", row["tx"])
+                                         for row in rows for i in range(4 if all_pools else 1)])
+
+    def test_prefill_samples_rss_after_quorum_release(self):
+        for all_pools in (True, False):
+            with self.subTest(all_pools=all_pools):
+                tx, = self.fixture(b"offline")
+                r = Node(self.tmp.name, [self.receipt])
+                r.base = 28657
+                r.block["header"]["time"] = "2000-01-01T00:00:00Z"
+                r.block["data"]["txs"] = [tx["tx"]]
+                gate = Mock()
+                rpc = r.rpc
+                r.rpc = lambda path, timeout=5: {"n_txs": "1"} if path == "num_unconfirmed_txs" else rpc(path, timeout=timeout)
+                r.start = Mock()
+                def sample(node):
+                    if all_pools:
+                        gate.resume.assert_called_once()
+                        r.start.assert_not_called()
+                    else:
+                        self.assertEqual([call.args for call in r.start.call_args_list], [(1,), (2,), (3,)])
+                    return {"sample_monotonic": capacity.time.monotonic(), "total_bytes": 100}
+
+                def reply(request, timeout):
+                    return io.BytesIO(json.dumps({"result": {"code": 0, "hash": tx["hash"]}}).encode())
+                args = SimpleNamespace(target_tps=None, all_validator_pools=all_pools, count=1, signers=3, timeout=5)
+                result = {}
+                with patch.object(capacity, "rss_sample", side_effect=sample), \
+                     patch.object(capacity, "verify_isolated_pools", return_value=[]) as verify, \
+                     patch.object(capacity.urllib.request, "urlopen", side_effect=reply):
+                    _, count, peak = capacity.measure_load(r, args, gate, 17, result)
+                self.assertEqual((count, peak), (1, 100))
+                self.assertEqual(verify.call_count, int(all_pools))
+                self.assertIn("after offline prefill and quorum release", result["rss_sample_window"])
+                self.assertNotIn("confirmed_tps_over_observed_run", result)
+
     def test_gate_pause_disconnects_flows_and_resume_reenables_acceptance(self):
         gate = object.__new__(capacity.LoopbackGate)
         gate.lock = capacity.threading.Lock()
