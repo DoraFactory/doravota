@@ -88,7 +88,7 @@ jobs:
           set -euo pipefail
           docker build --platform "linux/${ARCH}" --build-arg GIT_VERSION="$(cat VERSION)" --build-arg COMMIT_SHA="$GITHUB_SHA" --build-arg ALLOW_PRERELEASE="$ALLOW_PRERELEASE" -t bridge-ci .
           test "$(docker run --rm --platform "linux/${ARCH}" bridge-ci version)" = "$(cat VERSION)"
-      - name: Check out the v1.1.1 predecessor for the scheduled upgrade rehearsal
+      - name: Check out v1.1.1 for the sequential upgrade rehearsal
         if: matrix.arch == 'amd64'
         uses: actions/checkout@v4
         with:
@@ -114,7 +114,11 @@ jobs:
           tar -xzf "release/dorad-$(cat VERSION)-linux-${ARCH}.tar.gz" -C build/rehearsal-bin
           upgrade_args=()
           if [[ "$ARCH" == amd64 ]]; then
-            upgrade_args+=(--upgrade-from build/predecessor/dorad)
+            predecessor=build/rehearsal-bin/dorad-v1.2.0-mainnet
+            curl --fail --location --retry 3 https://github.com/DoraFactory/doravota/releases/download/v1.2.0-binaries/dorad-v1.2.0-linux-amd64 -o "$predecessor"
+            echo "6542727bd4d756827f908fbfadaf018f8e8482edd6c6733a16bc9497bfd34cdb  $predecessor" | sha256sum --check
+            chmod +x "$predecessor"
+            upgrade_args+=(--slh-upgrade --upgrade-from "$predecessor")
           fi
           python3 scripts/rehearse-pqcauth-lifecycle.py "${upgrade_args[@]}" \
             --binary "build/rehearsal-bin/dorad-$(cat VERSION)-linux-${ARCH}" \
