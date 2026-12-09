@@ -3,10 +3,11 @@ name: SDK candidate validation
 on:
   workflow_dispatch:
   push:
-    branches: [feature/wasm-readonly-archive, feature/pqcauth-sdk-keyring, fix/v1.0.0-ibc-amino-compat]
+    branches: [main, 'release/*', 'patch/*', feature/wasm-readonly-archive, feature/pqcauth-sdk-keyring, fix/v1.0.0-ibc-amino-compat]
   pull_request:
     paths:
       - '**/*.go'
+      - proto/**
       - go.mod
       - go.sum
       - VERSION
@@ -28,6 +29,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -54,6 +57,8 @@ jobs:
             runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Select candidate version policy
         run: echo "ALLOW_PRERELEASE=$(python3 scripts/candidate-prerelease.py)" >> "$GITHUB_ENV"
       - name: Build and execute candidate artifact

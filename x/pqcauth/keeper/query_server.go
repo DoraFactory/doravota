@@ -53,7 +53,7 @@ func (q QueryServer) Account(
 	if !found {
 		return nil, types.ErrPolicyNotFound
 	}
-	response := &types.QueryAccountResponse{Policy: policy}
+	response := &types.QueryAccountResponse{Policy: policy, NextKeyId: q.GetKeySequence(ctx, owner).NextKeyId}
 	if key, _, active := q.GetActiveSigningKey(ctx, owner); active {
 		response.ActiveSigningKey = &key
 	}

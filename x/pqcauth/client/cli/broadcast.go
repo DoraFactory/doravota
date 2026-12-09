@@ -2,28 +2,26 @@ package cli
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 
 	"github.com/cosmos/cosmos-sdk/client"
 	"github.com/cosmos/cosmos-sdk/client/input"
 	sdktx "github.com/cosmos/cosmos-sdk/client/tx"
 	sdk "github.com/cosmos/cosmos-sdk/types"
-	"github.com/spf13/pflag"
+	"github.com/spf13/cobra"
 
 	pqcauthclient "github.com/DoraFactory/doravota/x/pqcauth/client"
 )
 
 func generateOrBroadcastProtectedTx(
-	ctx context.Context,
+	command *cobra.Command,
 	clientCtx client.Context,
-	flagSet *pflag.FlagSet,
 	privateKeyPath string,
 	messages ...sdk.Msg,
 ) error {
+	ctx, flagSet := command.Context(), command.Flags()
 	keyName, _ := flagSet.GetString(flagPQCKey)
 	if keyName != "" && privateKeyPath != "" {
 		return errors.New("keyring and legacy file options are mutually exclusive")
@@ -43,6 +41,9 @@ func generateOrBroadcastProtectedTx(
 	if clientCtx.GenerateOnly {
 		return errors.New("use --pqc-sign-bundle-output to prepare a protected transaction for offline signing")
 	}
+	if clientCtx.Offline {
+		return errors.New("transaction preparation requires online chain state; use sign-bundle on the offline signing device")
+	}
 	for _, message := range messages {
 		if validator, ok := message.(sdk.HasValidateBasic); ok {
 			if err := validator.ValidateBasic(); err != nil {
@@ -50,20 +51,13 @@ func generateOrBroadcastProtectedTx(
 			}
 		}
 	}
-	txf, err := sdktx.NewFactoryCLI(clientCtx, flagSet)
-	if err != nil {
-		return err
-	}
-	txf, err = txf.Prepare(clientCtx)
+	txf, queryCtx, err := prepareOnlineFactory(command, clientCtx)
 	if err != nil {
 		return err
 	}
 	if txf.SimulateAndExecute() || clientCtx.Simulate {
-		if clientCtx.Offline {
-			return errors.New("cannot estimate gas in offline mode")
-		}
 		simulationExtension, err := pqcauthclient.BuildPQCAuthSimulationExtension(
-			ctx,
+			queryCtx,
 			clientCtx,
 			messages...,
 		)
@@ -72,7 +66,7 @@ func generateOrBroadcastProtectedTx(
 		}
 		simulationFactory := txf.WithExtensionOptions(simulationExtension)
 		_, adjusted, err := sdktx.CalculateGas(
-			clientCtx,
+			snapshotQueries{clientCtx, queryCtx},
 			simulationFactory,
 			messages...,
 		)
@@ -80,7 +74,7 @@ func generateOrBroadcastProtectedTx(
 			return err
 		}
 		txf = txf.WithGas(adjusted)
-		_, _ = fmt.Fprintf(os.Stderr, "gas estimate: %d\n", adjusted)
+		_, _ = fmt.Fprintf(command.ErrOrStderr(), "gas estimate: %d\n", adjusted)
 	}
 	if clientCtx.Simulate {
 		return nil
@@ -91,11 +85,8 @@ func generateOrBroadcastProtectedTx(
 		return err
 	}
 	if bundleOutput != "" {
-		if clientCtx.Offline {
-			return errors.New("PQC sign bundle preparation requires online policy lookup")
-		}
 		bundle, summary, err := pqcauthclient.PreparePQCSignBundle(
-			ctx,
+			queryCtx,
 			clientCtx,
 			txf,
 			builder,
@@ -112,7 +103,7 @@ func generateOrBroadcastProtectedTx(
 		}
 		output := clientCtx.Output
 		if output == nil {
-			output = os.Stdout
+			output = command.OutOrStdout()
 		}
 		return printBundleResult(output, "prepared", bundleOutput, summary)
 	}
@@ -122,7 +113,7 @@ func generateOrBroadcastProtectedTx(
 	}
 	defer cleanup()
 	if err := pqcauthclient.AttachPQCAuthWithSigner(
-		ctx,
+		queryCtx,
 		clientCtx,
 		txf,
 		builder,
@@ -137,15 +128,18 @@ func generateOrBroadcastProtectedTx(
 			return err
 		}
 		if err := clientCtx.PrintRaw(json.RawMessage(txBytes)); err != nil {
-			_, _ = fmt.Fprintln(os.Stderr, string(txBytes))
+			_, _ = fmt.Fprintln(command.ErrOrStderr(), string(txBytes))
 		}
 		ok, err := input.GetConfirmation(
 			"confirm protected transaction before classical signing and broadcast",
-			bufio.NewReader(os.Stdin),
-			os.Stderr,
+			bufio.NewReader(command.InOrStdin()),
+			command.ErrOrStderr(),
 		)
-		if err != nil || !ok {
+		if err != nil {
 			return err
+		}
+		if !ok {
+			return errors.New("protected transaction broadcast cancelled")
 		}
 	}
 	if err := sdktx.Sign(ctx, txf, clientCtx.GetFromName(), builder, true); err != nil {
@@ -159,7 +153,7 @@ func generateOrBroadcastProtectedTx(
 	if err != nil {
 		return err
 	}
-	return clientCtx.PrintProto(response)
+	return printBroadcastResponse(clientCtx, response)
 }
 
 func validateProtectedSigningOptions(
@@ -182,6 +176,20 @@ func validateProtectedSigningOptions(
 			flagPQCPrivateKey,
 			flagPQCSignBundleOutput,
 		)
+	}
+	return nil
+}
+
+// Preserve the SDK response on stdout even when CheckTx rejects the transaction.
+func printBroadcastResponse(clientCtx client.Context, response *sdk.TxResponse) error {
+	if response == nil {
+		return errors.New("node returned an empty broadcast response")
+	}
+	if err := clientCtx.PrintProto(response); err != nil {
+		return err
+	}
+	if response.Code != 0 {
+		return fmt.Errorf("transaction %s rejected (codespace %s, code %d)", response.TxHash, response.Codespace, response.Code)
 	}
 	return nil
 }

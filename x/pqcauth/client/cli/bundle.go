@@ -72,16 +72,12 @@ func prepareBundleCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			txf, err := sdktx.NewFactoryCLI(clientCtx, command.Flags())
-			if err != nil {
-				return err
-			}
-			txf, err = txf.Prepare(clientCtx)
+			txf, queryCtx, err := prepareOnlineFactory(command, clientCtx)
 			if err != nil {
 				return err
 			}
 			bundle, summary, err := pqcauthclient.PreparePQCSignBundle(
-				command.Context(),
+				queryCtx,
 				clientCtx,
 				txf,
 				builder,
@@ -230,16 +226,12 @@ func broadcastBundleCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			txf, err := sdktx.NewFactoryCLI(clientCtx, command.Flags())
-			if err != nil {
-				return err
-			}
-			txf, err = txf.Prepare(clientCtx)
+			txf, queryCtx, err := prepareOnlineFactory(command, clientCtx)
 			if err != nil {
 				return err
 			}
 			builder, _, err := pqcauthclient.AttachPQCSignBundle(
-				command.Context(),
+				queryCtx,
 				clientCtx,
 				txf,
 				bundle,
@@ -278,7 +270,7 @@ func broadcastBundleCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return clientCtx.PrintProto(response)
+			return printBroadcastResponse(clientCtx, response)
 		},
 	}
 	flags.AddTxFlagsToCmd(command)

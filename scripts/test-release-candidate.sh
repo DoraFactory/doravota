@@ -52,7 +52,7 @@ python3 scripts/check-test-results.py "$results/unit.jsonl" \
  TestPQCAuthProposalPreservesSDKGasPolicy \
  TestPQCAuthCandidateUpgradePreservesExistingFeegrants \
  TestVersionedUpgradeHandlerRegistration \
- TestUpgradeIdentityMatchesReleaseVersion \
+ TestMaintenanceReleaseKeepsUpgradeHandlers \
  TestAminoUpgradeLifecycle \
  TestPQCAuthRequiresV101Activation \
  TestIBCCompatDescriptorOnlyChange \
@@ -68,6 +68,8 @@ python3 scripts/check-test-results.py "$results/unit.jsonl" \
  TestPostArchiveModuleBoundary
 python3 scripts/check-test-results.py "$results/unit.jsonl" \
  --package github.com/DoraFactory/doravota/x/pqcauth/client/cli \
+ TestRegistrationFingerprints TestTransactionSnapshotUsesCommittedAccountHeight \
+ TestOfflinePreparationNeedsNoRPC TestBroadcastResponsePreservesCheckTxResult \
  TestRegistrationRejectsIncompatibleBackend \
  TestNewFactorAcknowledgementForExternalOwners \
  TestOfflineProofRejectsNonCanonicalOwnerBeforeKeyAccess \
@@ -93,7 +95,8 @@ python3 scripts/check-test-results.py "$results/unit.jsonl" \
  TestMultisigNativeGasFloor TestNestedMultisigNativeGasFloorAndHigherCost
 python3 scripts/check-test-results.py "$results/unit.jsonl" \
  --package github.com/DoraFactory/doravota/x/pqcauth/keeper \
-  TestLaunchDefaultsEmergencyExpiryAndImmutableDelays \
+ TestQueryServerAccountAndKeyMatrix \
+ TestLaunchDefaultsEmergencyExpiryAndImmutableDelays \
  TestPhaseOneRequiredGovernanceCannotWriteState TestRecheckKeyProofRetainsGas \
  TestEmergencyOnlyRejectsSameBlockFullUpdate \
  TestEmergencyOnlySameBlockExplicitReplacement \

@@ -2,20 +2,17 @@ package cli
 
 import (
 	"bufio"
-	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 
 	"github.com/cosmos/cosmos-sdk/client"
 	"github.com/cosmos/cosmos-sdk/client/flags"
 	"github.com/cosmos/cosmos-sdk/client/input"
 	sdktx "github.com/cosmos/cosmos-sdk/client/tx"
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 
 	pqcauthclient "github.com/DoraFactory/doravota/x/pqcauth/client"
 	pqccrypto "github.com/DoraFactory/doravota/x/pqcauth/crypto"
@@ -46,12 +43,12 @@ type recoveryBundleCommandResult struct {
 }
 
 func generateOrBroadcastRecoveryTx(
-	ctx context.Context,
+	command *cobra.Command,
 	clientCtx client.Context,
-	flagSet *pflag.FlagSet,
 	privateKeyPath string,
 	message *types.MsgRecoverKey,
 ) error {
+	ctx, flagSet := command.Context(), command.Flags()
 	keyName, _ := flagSet.GetString(flagRecoveryKey)
 	if keyName != "" && privateKeyPath != "" {
 		return errors.New("keyring and legacy file options are mutually exclusive")
@@ -73,9 +70,16 @@ func generateOrBroadcastRecoveryTx(
 	); err != nil {
 		return err
 	}
+	if clientCtx.Offline {
+		return errors.New("transaction preparation requires online chain state; use sign-recovery-bundle on the offline signing device")
+	}
+	txf, queryCtx, err := prepareOnlineFactory(command, clientCtx)
+	if err != nil {
+		return err
+	}
 	if message.ExpectedRecoveryDelayBlocks == 0 {
 		response, err := types.NewQueryClient(clientCtx).Params(
-			ctx,
+			queryCtx,
 			&types.QueryParamsRequest{},
 		)
 		if err != nil {
@@ -96,24 +100,13 @@ func generateOrBroadcastRecoveryTx(
 		return err
 	}
 
-	txf, err := sdktx.NewFactoryCLI(clientCtx, flagSet)
-	if err != nil {
-		return err
-	}
-	txf, err = txf.Prepare(clientCtx)
-	if err != nil {
-		return err
-	}
 	if txf.SimulateAndExecute() || clientCtx.Simulate {
-		if clientCtx.Offline {
-			return errors.New("cannot estimate recovery gas in offline mode")
-		}
-		_, adjusted, err := sdktx.CalculateGas(clientCtx, txf, message)
+		_, adjusted, err := sdktx.CalculateGas(snapshotQueries{clientCtx, queryCtx}, txf, message)
 		if err != nil {
 			return err
 		}
 		txf = txf.WithGas(adjusted)
-		_, _ = fmt.Fprintf(os.Stderr, "gas estimate: %d\n", adjusted)
+		_, _ = fmt.Fprintf(command.ErrOrStderr(), "gas estimate: %d\n", adjusted)
 	}
 	if clientCtx.Simulate {
 		return nil
@@ -124,7 +117,7 @@ func generateOrBroadcastRecoveryTx(
 		return err
 	}
 	bundle, summary, err := pqcauthclient.PrepareRecoverySignBundle(
-		ctx,
+		queryCtx,
 		clientCtx,
 		txf,
 		builder,
@@ -146,7 +139,7 @@ func generateOrBroadcastRecoveryTx(
 		}
 		output := clientCtx.Output
 		if output == nil {
-			output = os.Stdout
+			output = command.OutOrStdout()
 		}
 		return printRecoveryBundleResult(output, "prepared", bundleOutput, summary)
 	}
@@ -166,7 +159,7 @@ func generateOrBroadcastRecoveryTx(
 		return err
 	}
 	builder, _, err = pqcauthclient.AttachRecoverySignBundle(
-		ctx,
+		queryCtx,
 		clientCtx,
 		txf,
 		signedBundle,
@@ -180,12 +173,12 @@ func generateOrBroadcastRecoveryTx(
 			return err
 		}
 		if err := clientCtx.PrintRaw(json.RawMessage(txBytes)); err != nil {
-			_, _ = fmt.Fprintln(os.Stderr, string(txBytes))
+			_, _ = fmt.Fprintln(command.ErrOrStderr(), string(txBytes))
 		}
 		ok, err := input.GetConfirmation(
 			"confirm transaction-bound recovery before classical signing and broadcast",
-			bufio.NewReader(os.Stdin),
-			os.Stderr,
+			bufio.NewReader(command.InOrStdin()),
+			command.ErrOrStderr(),
 		)
 		if err != nil {
 			return err
@@ -205,7 +198,7 @@ func generateOrBroadcastRecoveryTx(
 	if err != nil {
 		return err
 	}
-	return clientCtx.PrintProto(response)
+	return printBroadcastResponse(clientCtx, response)
 }
 
 func signRecoveryBundleCommand() *cobra.Command {
@@ -371,16 +364,12 @@ func broadcastRecoveryBundleCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			txf, err := sdktx.NewFactoryCLI(clientCtx, command.Flags())
-			if err != nil {
-				return err
-			}
-			txf, err = txf.Prepare(clientCtx)
+			txf, queryCtx, err := prepareOnlineFactory(command, clientCtx)
 			if err != nil {
 				return err
 			}
 			builder, _, err := pqcauthclient.AttachRecoverySignBundle(
-				command.Context(),
+				queryCtx,
 				clientCtx,
 				txf,
 				bundle,
@@ -419,7 +408,7 @@ func broadcastRecoveryBundleCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return clientCtx.PrintProto(response)
+			return printBroadcastResponse(clientCtx, response)
 		},
 	}
 	flags.AddTxFlagsToCmd(command)

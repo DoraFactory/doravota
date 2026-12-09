@@ -156,7 +156,7 @@ func PublicKeySHA256(publicKey []byte) string {
 // ValidateRecoverySigningTarget compares a validated summary with a target
 // obtained independently on a trusted device, never from the incoming bundle.
 func ValidateRecoverySigningTarget(summary RecoverySignBundleSummary, expectedSHA256 string) error {
-	return validateExpectedPublicKey(summary.ProposedAlgorithm, summary.ProposedPublicKeySHA256, expectedSHA256)
+	return ValidateExpectedPublicKey(summary.ProposedAlgorithm, summary.ProposedPublicKeySHA256, expectedSHA256)
 }
 
 // SignRecoverySignBundleForTarget is the signing entry point for bundles from

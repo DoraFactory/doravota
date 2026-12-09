@@ -49,7 +49,8 @@ func bundleKeyChange(tx sdk.Tx) (*BundleKeyChange, error) {
 	return change, nil
 }
 
-func validateExpectedPublicKey(algorithm types.Algorithm, actualSHA256, expectedSHA256 string) error {
+// ValidateExpectedPublicKey compares an ML-DSA key fingerprint with an independently supplied digest.
+func ValidateExpectedPublicKey(algorithm types.Algorithm, actualSHA256, expectedSHA256 string) error {
 	expected, err := hex.DecodeString(expectedSHA256)
 	if err != nil || len(expected) != sha256.Size {
 		return fmt.Errorf("expected new key fingerprint must be a full 64-character SHA-256 hex value")
@@ -73,7 +74,7 @@ func ValidatePQCSigningTarget(summary PQCSignBundleSummary, expectedSHA256 strin
 		}
 		return nil
 	}
-	return validateExpectedPublicKey(summary.KeyChange.Algorithm, summary.KeyChange.PublicKeySHA256, expectedSHA256)
+	return ValidateExpectedPublicKey(summary.KeyChange.Algorithm, summary.KeyChange.PublicKeySHA256, expectedSHA256)
 }
 
 // SignPQCSignBundleForTarget is the offline/untrusted-bundle entry point. An

@@ -46,6 +46,8 @@ message QueryAccountResponse {
   AccountPolicy policy = 1 [(gogoproto.nullable) = false];
   PQCKeyRecord active_signing_key = 2;
   repeated AccountKeyHistory key_histories = 3 [(gogoproto.nullable) = false];
+  // Next identifier the keeper will allocate, including after cancelled recoveries.
+  uint64 next_key_id = 4;
 }
 
 message QueryKeyRequest {

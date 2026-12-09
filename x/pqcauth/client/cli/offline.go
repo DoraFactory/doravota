@@ -59,6 +59,16 @@ func createKeyProofCommand() *cobra.Command {
 				return fmt.Errorf("--%s is required", flags.FlagChainID)
 			}
 			policyVersion, _ := command.Flags().GetUint64(flagPolicyVersion)
+			switch args[4] {
+			case types.PurposeRegisterSigning, types.PurposeRegisterRecovery:
+				if policyVersion != 0 {
+					return fmt.Errorf("registration requires --%s 0", flagPolicyVersion)
+				}
+			default:
+				if policyVersion == 0 {
+					return fmt.Errorf("%s requires a positive --%s from the active account policy", args[4], flagPolicyVersion)
+				}
+			}
 			signer, cleanup, err := offlineSigner(command, args[0])
 			if err != nil {
 				return err
@@ -96,7 +106,7 @@ func createKeyProofCommand() *cobra.Command {
 		},
 	}
 	command.Flags().String(flagNetworkID, "", "base64 network_id from `query pqcauth params`")
-	command.Flags().Uint64(flagPolicyVersion, 0, "current account policy version")
+	command.Flags().Uint64(flagPolicyVersion, 0, "use 0 for registration, or the active account policy version for rotation and recovery")
 	command.Flags().String(flags.FlagChainID, "", "chain ID")
 	addOfflineKeyFlags(command)
 	_ = command.MarkFlagRequired(flagNetworkID)

@@ -10,6 +10,7 @@ import (
 	sdktx "github.com/cosmos/cosmos-sdk/client/tx"
 	"github.com/spf13/cobra"
 
+	pqcclient "github.com/DoraFactory/doravota/x/pqcauth/client"
 	"github.com/DoraFactory/doravota/x/pqcauth/types"
 )
 
@@ -81,6 +82,9 @@ func registerKeyCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := checkRegistrationFingerprints(command, publicKey, recoveryPublicKey); err != nil {
+				return err
+			}
 			if err := checkNewFactors(command, clientCtx, publicKey, recoveryPublicKey); err != nil {
 				return err
 			}
@@ -99,6 +103,8 @@ func registerKeyCommand() *cobra.Command {
 			return sdktx.GenerateOrBroadcastTxCLI(clientCtx, command.Flags(), message)
 		},
 	}
+	command.Flags().String("expect-signing-key-sha256", "", "expected signing public key SHA-256 from a trusted device")
+	command.Flags().String("expect-recovery-key-sha256", "", "expected recovery public key SHA-256 from a trusted device")
 	command.Flags().Bool(flagSelfEnforce, true, "require PQC authorization after activation")
 	command.Flags().String(flagRecoveryPublicKey, "", "required ML-DSA-65 recovery public key in base64")
 	command.Flags().String(flagRecoveryProof, "", "required recovery key proof in base64; binds expected-key-id+1")
@@ -107,11 +113,34 @@ func registerKeyCommand() *cobra.Command {
 	return command
 }
 
+func checkRegistrationFingerprints(cmd *cobra.Command, signingKey, recoveryKey []byte) error {
+	for _, target := range []struct {
+		role string
+		key  []byte
+	}{{"signing", signingKey}, {"recovery", recoveryKey}} {
+		fingerprint := pqcclient.PublicKeySHA256(target.key)
+		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "%s public key SHA-256: %s\n", target.role, fingerprint); err != nil {
+			return err
+		}
+		flag := "expect-" + target.role + "-key-sha256"
+		if cmd.Flags().Changed(flag) {
+			expected, err := cmd.Flags().GetString(flag)
+			if err != nil {
+				return err
+			}
+			if err := pqcclient.ValidateExpectedPublicKey(types.Algorithm_ALGORITHM_ML_DSA_65, fingerprint, expected); err != nil {
+				return fmt.Errorf("--%s: %w", flag, err)
+			}
+		}
+	}
+	return nil
+}
+
 func rotateKeyCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "rotate-key [expected-new-key-id] [new-public-key-base64] [new-proof-base64]",
 		Short: "Rotate the active ML-DSA-65 signing key at H+1",
-		Long:  "Rotate the active ML-DSA-65 signing key at H+1. Use fresh key material: a new key ID does not make a previously used, revoked or compromised public key safe again. Historical public-key reuse is not prohibited by consensus.",
+		Long:  "Authorize replacement with the current signing key and the owner account key. The new signing key becomes active in the block after inclusion. Use fresh key material: a new key ID does not make a previously used, revoked or compromised public key safe again. Historical public-key reuse is not prohibited by consensus.",
 		Args:  cobra.ExactArgs(3),
 		RunE: func(command *cobra.Command, args []string) error {
 			clientCtx, err := client.GetClientTxContext(command)
@@ -127,9 +156,8 @@ func rotateKeyCommand() *cobra.Command {
 			}
 			privateKeyPath, _ := command.Flags().GetString(flagPQCPrivateKey)
 			return generateOrBroadcastProtectedTx(
-				command.Context(),
+				command,
 				clientCtx,
-				command.Flags(),
 				privateKeyPath,
 				&types.MsgRotateKey{
 					Owner:            clientCtx.GetFromAddress().String(),
@@ -166,9 +194,8 @@ func rotateRecoveryKeyCommand() *cobra.Command {
 			}
 			privateKeyPath, _ := command.Flags().GetString(flagPQCPrivateKey)
 			return generateOrBroadcastProtectedTx(
-				command.Context(),
+				command,
 				clientCtx,
-				command.Flags(),
 				privateKeyPath,
 				&types.MsgRotateRecoveryKey{
 					Owner:            clientCtx.GetFromAddress().String(),
@@ -205,9 +232,8 @@ func setProtectionCommand() *cobra.Command {
 				warnDelegationBoundary(command, clientCtx.GetFromAddress().String())
 			}
 			return generateOrBroadcastProtectedTx(
-				command.Context(),
+				command,
 				clientCtx,
-				command.Flags(),
 				privateKeyPath,
 				&types.MsgSetProtection{
 					Owner:   clientCtx.GetFromAddress().String(),
@@ -236,9 +262,8 @@ func revokeKeyCommand() *cobra.Command {
 			}
 			privateKeyPath, _ := command.Flags().GetString(flagPQCPrivateKey)
 			return generateOrBroadcastProtectedTx(
-				command.Context(),
+				command,
 				clientCtx,
-				command.Flags(),
 				privateKeyPath,
 				&types.MsgRevokeKey{Owner: clientCtx.GetFromAddress().String(), KeyId: keyID},
 			)
@@ -251,8 +276,8 @@ func revokeKeyCommand() *cobra.Command {
 func recoverKeyCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "recover-key [recovery-key-id] [expected-new-key-id] [new-public-key-base64] [new-proof-base64]",
-		Short: "Recover the signing key using transaction-bound offline recovery authorization",
-		Long:  "Recover the signing key using transaction-bound offline recovery authorization. Recovery does not revoke Authz or Feegrant delegations; review and revoke unwanted grants separately.",
+		Short: "Schedule a replacement signing key using the recovery key",
+		Long:  "Generate a new ML-DSA-65 signing key and create its recover-signing proof first. Use the registered recovery key and the owner account key to authorize the replacement. The new key becomes active after the on-chain recovery delay. Recovery does not revoke Authz or Feegrant delegations; review and revoke unwanted grants separately.",
 		Args:  cobra.ExactArgs(4),
 		RunE: func(command *cobra.Command, args []string) error {
 			recoveryKeyID, err := strconv.ParseUint(args[0], 10, 64)
@@ -273,9 +298,8 @@ func recoverKeyCommand() *cobra.Command {
 			warnDelegationBoundary(command, clientCtx.GetFromAddress().String())
 			privateKeyPath, _ := command.Flags().GetString(flagRecoveryPrivateKey)
 			return generateOrBroadcastRecoveryTx(
-				command.Context(),
+				command,
 				clientCtx,
-				command.Flags(),
 				privateKeyPath,
 				&types.MsgRecoverKey{
 					Owner:                   clientCtx.GetFromAddress().String(),
@@ -324,9 +348,8 @@ func cancelRecoveryCommand() *cobra.Command {
 			}
 			privateKeyPath, _ := command.Flags().GetString(flagPQCPrivateKey)
 			return generateOrBroadcastProtectedTx(
-				command.Context(),
+				command,
 				clientCtx,
-				command.Flags(),
 				privateKeyPath,
 				&types.MsgCancelRecovery{
 					Owner:                        clientCtx.GetFromAddress().String(),

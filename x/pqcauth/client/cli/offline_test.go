@@ -81,6 +81,27 @@ func TestOfflineProofRejectsNonCanonicalOwnerBeforeKeyAccess(t *testing.T) {
 	}
 }
 
+func TestProofPolicyVersionCheckedBeforeKeyAccess(t *testing.T) {
+	owner := sdk.AccAddress(bytes.Repeat([]byte{0x33}, 20)).String()
+	for _, tc := range []struct{ role, purpose, version string }{
+		{"signing", types.PurposeRegisterSigning, "1"},
+		{"recovery", types.PurposeRegisterRecovery, "1"},
+		{"signing", types.PurposeRotateSigning, "0"},
+		{"recovery", types.PurposeRotateRecovery, "0"},
+		{"signing", types.PurposeRecoverSigning, "0"},
+	} {
+		t.Run(tc.purpose, func(t *testing.T) {
+			cmd := createKeyProofCommand()
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+			cmd.SetArgs([]string{"missing-key", owner, "3", tc.role, tc.purpose,
+				"--chain-id", "test", "--network-id-base64", base64.StdEncoding.EncodeToString(types.DefaultParams().NetworkId),
+				"--policy-version", tc.version})
+			require.ErrorContains(t, cmd.Execute(), "--policy-version")
+		})
+	}
+}
+
 func TestRotateRecoveryProofUsesDedicatedContext(t *testing.T) {
 	context, err := proofContext(types.PurposeRotateRecovery, types.KeyRole_KEY_ROLE_RECOVERY)
 	require.NoError(t, err)

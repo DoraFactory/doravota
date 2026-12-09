@@ -56,10 +56,12 @@ func TestQueryServerAccountAndKeyMatrix(t *testing.T) {
 		Accumulator: bytes.Repeat([]byte{0x39}, types.KeyHistoryAccumulatorSize),
 	}
 	require.NoError(t, moduleKeeper.SetKeyHistory(ctx, owner, history))
+	require.NoError(t, moduleKeeper.SetKeySequence(ctx, owner, types.AccountKeySequence{Owner: owner.String(), NextKeyId: 12}))
 	accountResponse, err = server.Account(goCtx, &types.QueryAccountRequest{
 		Owner: owner.String(),
 	})
 	require.NoError(t, err)
+	require.EqualValues(t, 12, accountResponse.NextKeyId)
 	require.NotNil(t, accountResponse.ActiveSigningKey)
 	require.Equal(t, key, *accountResponse.ActiveSigningKey)
 	require.Equal(t, []types.AccountKeyHistory{history}, accountResponse.KeyHistories)

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -26,6 +27,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	"github.com/cosmos/cosmos-sdk/std"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	grpctypes "github.com/cosmos/cosmos-sdk/types/grpc"
 	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
 	txsigning "github.com/cosmos/cosmos-sdk/types/tx/signing"
 	authtx "github.com/cosmos/cosmos-sdk/x/auth/tx"
@@ -35,6 +37,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/test/bufconn"
 
 	pqcauthclient "github.com/DoraFactory/doravota/x/pqcauth/client"
@@ -64,7 +67,7 @@ func TestCommandTreesExposeAllPQCOperations(t *testing.T) {
 	}
 
 	queryCommand := GetQueryCmd()
-	for _, name := range []string{"params", "account", "key", "keys", "estimate-verification-gas"} {
+	for _, name := range []string{"params", "account", "key", "keys", "protection-readiness", "estimate-verification-gas"} {
 		command, _, err := queryCommand.Find([]string{name})
 		require.NoError(t, err)
 		require.Equal(t, name, command.Name())
@@ -214,9 +217,8 @@ func TestProtectedBroadcastEarlyValidation(t *testing.T) {
 	}
 
 	err := generateOrBroadcastProtectedTx(
-		context.Background(),
+		command,
 		client.Context{},
-		command.Flags(),
 		"",
 		message,
 	)
@@ -224,18 +226,16 @@ func TestProtectedBroadcastEarlyValidation(t *testing.T) {
 
 	require.NoError(t, command.Flags().Set(flagPQCSignBundleOutput, "bundle.out"))
 	err = generateOrBroadcastProtectedTx(
-		context.Background(),
+		command,
 		client.Context{},
-		command.Flags(),
 		"private.key",
 		message,
 	)
 	require.ErrorContains(t, err, "mutually exclusive")
 
 	err = generateOrBroadcastProtectedTx(
-		context.Background(),
+		command,
 		client.Context{GenerateOnly: true},
-		command.Flags(),
 		"",
 		message,
 	)
@@ -243,9 +243,8 @@ func TestProtectedBroadcastEarlyValidation(t *testing.T) {
 
 	require.NoError(t, command.Flags().Set(flagPQCSignBundleOutput, ""))
 	err = generateOrBroadcastProtectedTx(
-		context.Background(),
+		command,
 		client.Context{},
-		command.Flags(),
 		"private.key",
 		&types.MsgSetProtection{Owner: "invalid"},
 	)
@@ -324,10 +323,11 @@ func (s cliQueryServerStub) Keys(
 func startCLIQueryServer(
 	t testing.TB,
 	server types.QueryServer,
+	opts ...grpc.ServerOption,
 ) *grpc.ClientConn {
 	t.Helper()
 	listener := bufconn.Listen(1 << 20)
-	grpcServer := grpc.NewServer()
+	grpcServer := grpc.NewServer(opts...)
 	types.RegisterQueryServer(grpcServer, server)
 	go func() {
 		_ = grpcServer.Serve(listener)
@@ -552,17 +552,21 @@ func TestRecoveryBundleCommandsPrepareAndSignRoundTrip(t *testing.T) {
 			Role:      types.KeyRole_KEY_ROLE_SIGNING,
 			Status:    types.KeyStatus_KEY_STATUS_LIVE,
 		},
-	})
+	}, grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		md, _ := metadata.FromIncomingContext(ctx)
+		heights := md.Get(grpctypes.GRPCBlockHeightHeader)
+		if len(heights) != 1 || heights[0] != "100" {
+			return nil, fmt.Errorf("%s received unpinned query height %v", info.FullMethod, heights)
+		}
+		return handler(ctx, req)
+	}))
 	var output bytes.Buffer
 	clientCtx := client.Context{}.
 		WithCodec(cdc).
 		WithInterfaceRegistry(registry).
 		WithTxConfig(txConfig).
 		WithKeyring(classicalKeyring).
-		WithAccountRetriever(client.MockAccountRetriever{
-			ReturnAccNum: 23,
-			ReturnAccSeq: 17,
-		}).
+		WithAccountRetriever(snapshotTestRetriever{height: 100, sequence: 17}).
 		WithFromName("alice").
 		WithFromAddress(owner).
 		WithChainID("pqc-cli-recovery-test-1").
@@ -709,6 +713,14 @@ func TestRecoveryBundleCommandsPrepareAndSignRoundTrip(t *testing.T) {
 	require.NoError(t, broadcast.Execute())
 	require.Contains(t, output.String(), `"code":0`)
 
+	t.Run("revalidate after signer sequence advances", func(t *testing.T) {
+		newer := clientCtx.WithAccountRetriever(snapshotTestRetriever{height: 101, sequence: 18})
+		cmd := broadcastRecoveryBundleCommand()
+		cmd.SetContext(attachClientContext(context.Background(), &newer))
+		cmd.SetArgs([]string{signedPath, "--from", "alice", "--yes"})
+		require.ErrorContains(t, cmd.Execute(), "bundle is stale")
+	})
+
 	output.Reset()
 	recoveryWarnings.Reset()
 	direct := recoverKeyCommand()
@@ -746,6 +758,18 @@ func TestRecoveryBundleCommandsPrepareAndSignRoundTrip(t *testing.T) {
 	})
 	require.NoError(t, protected.Execute())
 	require.Contains(t, output.String(), `"code":0`)
+
+	output.Reset()
+	interactive := clientCtx.WithSkipConfirmation(false)
+	cancel := setProtectionCommand()
+	cancel.SetContext(attachClientContext(context.Background(), &interactive))
+	cancel.SetIn(strings.NewReader("n\n"))
+	var prompt bytes.Buffer
+	cancel.SetErr(&prompt)
+	cancel.SetOut(&output)
+	cancel.SetArgs([]string{"true", "--" + flagPQCPrivateKey, signingKeyPath, "--from", "alice"})
+	require.ErrorContains(t, cancel.Execute(), "broadcast cancelled")
+	require.NotContains(t, output.String(), `"txhash"`)
 
 	output.Reset()
 	protectedBundlePath := filepath.Join(directory, "protected.pqc-bundle")
@@ -791,18 +815,16 @@ func TestRecoveryCommandsRejectUnsafeModesAndInputs(t *testing.T) {
 	}
 
 	err := generateOrBroadcastRecoveryTx(
-		context.Background(),
+		command,
 		client.Context{GenerateOnly: true},
-		command.Flags(),
 		"",
 		message,
 	)
 	require.ErrorContains(t, err, "use --"+flagRecoveryBundleOutput)
 
 	err = generateOrBroadcastRecoveryTx(
-		context.Background(),
+		command,
 		client.Context{},
-		command.Flags(),
 		"",
 		message,
 	)
@@ -810,9 +832,8 @@ func TestRecoveryCommandsRejectUnsafeModesAndInputs(t *testing.T) {
 
 	require.NoError(t, command.Flags().Set(flagRecoveryBundleOutput, "bundle.out"))
 	err = generateOrBroadcastRecoveryTx(
-		context.Background(),
+		command,
 		client.Context{},
-		command.Flags(),
 		"private.key",
 		message,
 	)
@@ -976,4 +997,35 @@ func TestOnlineBundleCommandsRejectModesMutationsAndMissingFiles(t *testing.T) {
 	broadcast.SetContext(attachClientContext(context.Background(), &baseClientCtx))
 	broadcast.SetArgs([]string{missing})
 	require.ErrorContains(t, broadcast.Execute(), "open PQC sign bundle")
+}
+
+func TestOfflinePreparationNeedsNoRPC(t *testing.T) {
+	offline := client.Context{Offline: true}
+	protected := setProtectionCommand()
+	require.NoError(t, protected.Flags().Set(flagPQCSignBundleOutput, "never-created"))
+	require.ErrorContains(t, generateOrBroadcastProtectedTx(protected, offline, ""), "sign-bundle")
+	recovery := recoverKeyCommand()
+	require.NoError(t, recovery.Flags().Set(flagRecoveryBundleOutput, "never-created"))
+	require.ErrorContains(t, generateOrBroadcastRecoveryTx(recovery, offline, "", &types.MsgRecoverKey{}), "sign-recovery-bundle")
+}
+
+func TestBroadcastResponsePreservesCheckTxResult(t *testing.T) {
+	var output bytes.Buffer
+	c := cliTestClientContext(t, &output)
+	for _, code := range []uint32{0, 5} {
+		output.Reset()
+		err := printBroadcastResponse(c, &sdk.TxResponse{TxHash: "CAFE", Code: code, Codespace: "sdk"})
+		if code == 0 {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, "code 5")
+		}
+		var response struct {
+			Code   uint32
+			TxHash string
+		}
+		require.NoError(t, json.Unmarshal(output.Bytes(), &response))
+		require.Equal(t, code, response.Code)
+		require.Equal(t, "CAFE", response.TxHash)
+	}
 }

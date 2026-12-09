@@ -82,6 +82,15 @@ registration-cutoff setting. Raising SDK `tx_sig_limit` does not raise the fixed
 PQC extension caps. `last_compacted_key_id` is a maximum compacted ID, not proof
 that every lower ID was deleted.
 
+## CLI broadcast results
+
+For protected transactions and recovery bundles, declining confirmation or receiving
+a nonzero CheckTx code returns a nonzero exit status. When the node replies, the CLI
+prints the broadcast response, including the transaction hash. With synchronous
+broadcast, query the committed transaction by hash and check its execution code
+before treating the operation as complete. Prepare bundles on the online machine;
+use `sign-bundle` or `sign-recovery-bundle` on the offline device.
+
 ## CLI setup and keys
 
 Examples use Bash, `jq`, an existing funded classical key and the `file` keyring.
@@ -139,6 +148,20 @@ prove independence and cannot override detected coupling or the Ledger restricti
 
 ## Register
 
+Before enrollment, check the outgoing authorizations on the intended chain:
+
+```sh
+dorad query pqcauth protection-readiness "$OWNER" --node "$RPC"
+```
+
+The JSON report lists outgoing authz and feegrant entries at the reported block height.
+The command exits successfully when both lists are empty and complete. Review any
+entries, including entries on later pages indicated by the `more_*` fields. Use the
+SDK grant queries to inspect the full grant terms. A query or height error leaves
+the result unknown. Historical feegrant queries can take longer on large nodes;
+use an archive endpoint for a specific past height. Registration and recovery
+preserve existing grants. New grants can also be issued after this check.
+
 For a new enrollment, signing/recovery IDs are 1/2 and the proof policy version
 is 0. Run each proof command on the device holding that key; transfer only its
 public JSON output to the preparation machine:
@@ -152,15 +175,27 @@ dorad tx pqcauth create-key-proof pqc-recovery "$OWNER" 2 recovery register-reco
   --network-id-base64 "$NETWORK_ID" --chain-id "$CHAIN_ID" \
   --policy-version 0 --keyring-backend file > recovery-proof.json
 
+# Set SIGNING_SHA256 and RECOVERY_SHA256 to the public_key_sha256 values
+# obtained independently from the respective trusted key devices.
 # Owner's online machine, after receiving both public proof files
 dorad tx pqcauth register-key 1 \
   "$(jq -er '.public_key_base64' signing-proof.json)" \
   "$(jq -er '.proof_base64' signing-proof.json)" \
   --recovery-public-key-base64 "$(jq -er '.public_key_base64' recovery-proof.json)" \
   --recovery-proof-base64 "$(jq -er '.proof_base64' recovery-proof.json)" \
+  --expect-signing-key-sha256 "$SIGNING_SHA256" \
+  --expect-recovery-key-sha256 "$RECOVERY_SHA256" \
   --from "$OWNER_KEY" --chain-id "$CHAIN_ID" --node "$RPC" \
   --keyring-backend file --gas auto --gas-adjustment 1.5 --gas-prices "$GAS_PRICE"
 ```
+
+After registration, `dorad query pqcauth account ADDRESS` returns `next_key_id`, including IDs consumed by cancelled recoveries. For an offline bundle, the online CLI reads the account sequence and PQC policy at one committed height. Broadcasting the signed bundle checks the current state again.
+
+The CLI prints both raw public-key SHA-256 fingerprints to stderr on a successful
+preflight. Each optional expected fingerprint is checked before preparing or
+broadcasting the transaction, including with `-y` or `--generate-only`.
+Operators using both flags should obtain both values independently of the
+preparation host.
 
 Wait for successful execution and H+1 before using protection. A successful
 broadcast/CheckTx response alone is not execution success. If registration fails

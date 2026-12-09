@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"encoding/json"
 	"strconv"
 
@@ -22,6 +21,7 @@ func GetQueryCmd() *cobra.Command {
 	}
 	command.AddCommand(
 		queryParamsCommand(),
+		protectionReadinessCommand(),
 		queryAccountCommand(),
 		queryKeyCommand(),
 		queryKeysCommand(),
@@ -49,7 +49,7 @@ func estimateVerificationGasCommand() *cobra.Command {
 				return err
 			}
 			response, err := types.NewQueryClient(clientCtx).Params(
-				context.Background(),
+				command.Context(),
 				&types.QueryParamsRequest{},
 			)
 			if err != nil {
@@ -87,7 +87,7 @@ func queryParamsCommand() *cobra.Command {
 				return err
 			}
 			response, err := types.NewQueryClient(clientCtx).Params(
-				context.Background(),
+				command.Context(),
 				&types.QueryParamsRequest{},
 			)
 			if err != nil {
@@ -103,7 +103,7 @@ func queryParamsCommand() *cobra.Command {
 func queryAccountCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "account [owner]",
-		Short: "Query effective PQC policy and active signing key",
+		Short: "Query effective PQC policy, active signing key, and next key ID",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			clientCtx, err := client.GetClientQueryContext(command)
@@ -111,7 +111,7 @@ func queryAccountCommand() *cobra.Command {
 				return err
 			}
 			response, err := types.NewQueryClient(clientCtx).Account(
-				context.Background(),
+				command.Context(),
 				&types.QueryAccountRequest{Owner: args[0]},
 			)
 			if err != nil {
@@ -139,7 +139,7 @@ func queryKeyCommand() *cobra.Command {
 				return err
 			}
 			response, err := types.NewQueryClient(clientCtx).Key(
-				context.Background(),
+				command.Context(),
 				&types.QueryKeyRequest{Owner: args[0], KeyId: keyID},
 			)
 			if err != nil {
@@ -167,7 +167,7 @@ func queryKeysCommand() *cobra.Command {
 				return err
 			}
 			response, err := types.NewQueryClient(clientCtx).Keys(
-				context.Background(),
+				command.Context(),
 				&types.QueryKeysRequest{Owner: args[0], Pagination: pageRequest},
 			)
 			if err != nil {

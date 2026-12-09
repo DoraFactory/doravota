@@ -7,6 +7,9 @@ on:
       - main
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
+      # These historical tags publish source for binaries already distributed.
+      - '!v1.1.1'
+      - '!v1.2.0'
 
 permissions:
   id-token: write
@@ -15,11 +18,14 @@ permissions:
 
 jobs:
   docker:
+    if: github.repository == 'DoraFactory/doravota'
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
       - name: Set up Docker Buildx

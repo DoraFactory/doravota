@@ -4,6 +4,9 @@ on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
+      # These historical tags publish source for binaries already distributed.
+      - '!v1.1.1'
+      - '!v1.2.0'
 
 permissions:
   contents: write
@@ -20,6 +23,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Validate release identity and notes
         env:
@@ -54,8 +58,8 @@ jobs:
             -v "$PWD:/src" -w /src "golang:${GO_VERSION}-alpine" \
             sh -ec 'apk add --no-cache bash binutils; bash scripts/build-bridge-release.sh'
           (cd release && sha256sum "dorad-${VERSION}-linux-amd64" "dorad-${VERSION}-linux-amd64.tar.gz" > sha256sum.txt)
-          printf 'version=%s\ncommit=%s\narch=linux/amd64\ngo=%s\nupgrade_plan=%s\n' \
-            "$VERSION" "$COMMIT_SHA" "$GO_VERSION" "$VERSION" > release/build-info.txt
+          printf 'version=%s\ncommit=%s\narch=linux/amd64\ngo=%s\nupgrade_plan=none\n' \
+            "$VERSION" "$COMMIT_SHA" "$GO_VERSION" > release/build-info.txt
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

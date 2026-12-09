@@ -1,8 +1,18 @@
 # CHANGELOG
 
+## [v1.1.1]
+
+Maintenance patch for v1.1.0.
+
+- Update the Cosmos SDK and CometBFT dependencies.
+- Add enrollment key fingerprint checks and query delegation readiness at a consistent height.
+- Check policy versions before creating key proofs and clarify rotation and recovery commands.
+- Return an error when a user cancels a protected transaction or when the node rejects a protected or recovery broadcast. Preserve the node response for scripts.
+- Read PQC transaction inputs at one committed height and recheck offline bundles at broadcast. Account queries expose the next key ID.
+
 ## [v1.1.0]
 
-Frozen source candidate based on v1.0.1; not a published release or mainnet deployment approval. Upgrade plan and candidate binary version: `v1.1.0`.
+Introduced PQCAuth in the `v1.1.0` network upgrade.
 
 - Add opt-in PQCAuth protection to existing single-key classical accounts without changing their addresses. Protected transactions require both the account signature and an ML-DSA-65 factor; lifecycle operations require a single top-level message and DIRECT signing.
 - Support registration, signing/recovery key rotation, delayed recovery, cancellation, protection changes and bounded historical key retention. Authz/Feegrant permissions remain unchanged and are explicitly disclosed by the CLI.

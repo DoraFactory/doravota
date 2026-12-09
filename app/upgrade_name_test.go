@@ -31,7 +31,7 @@ func TestVersionedUpgradeHandlerRegistration(t *testing.T) {
 	instance := app.New(log.NewNopLogger(), db, nil, true, map[int64]bool{},
 		simulationHome(t, opts), 0, app.MakeEncodingConfig(), opts,
 		baseapp.SetChainID("upgrade-name-test"))
-	for _, name := range []string{"0.3.1", "0.4.0", "0.4.2", "0.4.3", "0.4.4", "0.5.0", "v1.0.0", "v1.0.1"} {
+	for _, name := range []string{"0.3.1", "0.4.0", "0.4.2", "0.4.3", "0.4.4", "0.5.0", "v1.0.0", "v1.0.1", "v1.1.0"} {
 		require.True(t, instance.UpgradeKeeper.HasHandler(name), name)
 	}
 	require.False(t, instance.UpgradeKeeper.HasHandler("wasm-retirement"))
@@ -44,7 +44,7 @@ func TestVersionedUpgradeHandlerRegistration(t *testing.T) {
 // A completed legacy upgrade must pass the SDK downgrade check without
 // re-running its handler or changing the module version map.
 func TestCompletedLegacyUpgradeRemainsRecognized(t *testing.T) {
-	for _, name := range []string{"0.3.1", "0.4.0", "0.4.2", "0.4.3", "0.4.4", "v1.0.0", "v1.0.1"} {
+	for _, name := range []string{"0.3.1", "0.4.0", "0.4.2", "0.4.3", "0.4.4", "v1.0.0", "v1.0.1", "v1.1.0"} {
 		t.Run(name, func(t *testing.T) {
 			a := policyTestApp(t)
 			ctx := a.NewContextLegacy(true, tmproto.Header{}).WithHeaderInfo(header.Info{Height: 101})
@@ -78,15 +78,18 @@ func TestCompletedLegacyUpgradeRemainsRecognized(t *testing.T) {
 	}
 }
 
-// Keep the frozen candidate identity aligned without renaming historical plans.
-func TestUpgradeIdentityMatchesReleaseVersion(t *testing.T) {
+// Rolling maintenance releases retain the existing governance handlers.
+func TestMaintenanceReleaseKeepsUpgradeHandlers(t *testing.T) {
 	raw, err := os.ReadFile("../VERSION")
 	require.NoError(t, err)
 	name := strings.TrimSpace(string(raw))
-	require.Equal(t, "v1.1.0", name)
+	require.Equal(t, "v1.1.1", strings.SplitN(name, "-", 2)[0])
+	instance := policyTestApp(t)
+	require.False(t, instance.UpgradeKeeper.HasHandler("v1.1.1"))
+	require.False(t, instance.UpgradeKeeper.HasHandler(name))
 	// Historical migration identities must not be renamed to the new candidate.
 	require.Equal(t, "v1.0.1", aminoUpgrade.UpgradeName)
 	require.Equal(t, "v1.0.0", sdk055.UpgradeName)
 	require.Equal(t, "v1.0.0", wasmarchive.UpgradeName)
-	require.Equal(t, strings.SplitN(name, "-", 2)[0], app.PQCAuthUpgradeName)
+	require.Equal(t, "v1.1.0", app.PQCAuthUpgradeName)
 }

@@ -367,6 +367,7 @@ class Rehearsal:
                     pending["pending_policy_version"], "--pqc-key", "factor3")
         account = self.query("pqcauth", "account", self.addresses["owner"])
         self.save("history-before-rotation", account)
+        assert int(account["next_key_id"]) == 24, account
         assert int(account["policy"]["current_signing_key_id"]) == 6
         history = next(h for h in account["key_histories"] if h["role"] == "KEY_ROLE_SIGNING")
         assert int(history["last_compacted_key_id"]) > 6, history
