@@ -48,7 +48,7 @@ func initSDKConfig() {
 const (
 	name     = "doravota"
 	app_name = "dorad"
-	Version  = "v1.1.1"
+	Version  = "v1.2.0"
 )
 
 func setVersionInfo() {

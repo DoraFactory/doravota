@@ -22,9 +22,11 @@ import urllib.request
 DEFAULT_RPC_PORT = 28657
 
 
-def rehearsal_ports(base, ephemeral_range=None):
+def rehearsal_ports(base, ephemeral_range=None, registration_simulation=False):
     """Keep restart listeners out of the kernel's outgoing-port allocation pool."""
     ports = [base + 100 * i + offset for i in range(4) for offset in (-1, 0)]
+    if registration_simulation:
+        ports.append(base + 1)
     if any(not 1024 <= port <= 65535 for port in ports):
         raise ValueError("all four validators' RPC/P2P ports must be within 1024..65535")
     if ephemeral_range is not None:
@@ -48,7 +50,8 @@ def check_listener_ports(ports):
 
 class Rehearsal:
     def __init__(self, args):
-        self.binary = Path(args.binary).resolve(strict=True)
+        self.candidate = Path(args.binary).resolve(strict=True)
+        self.binary = Path(args.upgrade_from).resolve(strict=True) if getattr(args, "upgrade_from", None) else self.candidate
         self.root = Path(args.work_dir).resolve()
         self.base = args.rpc_port
         self.rounds = args.rounds
@@ -68,10 +71,10 @@ class Rehearsal:
         path.write_text(json.dumps(value, indent=2) + "\n")
         return path
 
-    def run(self, *args, node=0):
+    def run(self, *args, node=0, stdin=None):
         result = subprocess.run(
             [str(self.binary), *map(str, args), "--home", str(self.root / f"node{node}")],
-            text=True, capture_output=True, timeout=90, env=self.env,
+            text=True, capture_output=True, input=stdin, timeout=90, env=self.env,
         )
         return result
 
@@ -160,7 +163,7 @@ class Rehearsal:
     def setup(self):
         ephemeral_path = Path("/proc/sys/net/ipv4/ip_local_port_range")
         ephemeral = tuple(map(int, ephemeral_path.read_text().split())) if ephemeral_path.exists() else None
-        ports = rehearsal_ports(self.base, ephemeral)
+        ports = rehearsal_ports(self.base, ephemeral, registration_simulation=self.binary != self.candidate)
         self.save("listener-ports", {"ports": ports, "kernel_ephemeral_range": ephemeral})
         check_listener_ports(ports)
         for i in range(4):
@@ -168,12 +171,19 @@ class Rehearsal:
             self.key(f"val{i}", node=i)
         self.key("owner")
         self.key("recipient")
+        if self.binary != self.candidate:
+            self.key("enrollee")
+            self.key("enrollee-signing", "ml_dsa_65")
+            self.key("enrollee-recovery", "ml_dsa_65")
         for name in ["factor0", "factor1", "factor2", "factor3", "recovery0", "recovery1"] + [f"native{i}" for i in range(8)]:
             self.key(name, "ml_dsa_65")
         genesis_path = self.root / "node0/config/genesis.json"
         genesis = json.loads(genesis_path.read_text())
         params = genesis["app_state"]["pqcauth"]["params"]
         params.update(recovery_delay_blocks="12")
+        if self.binary != self.candidate:
+            gov = genesis["app_state"]["gov"]["params"]
+            gov.update(min_deposit=[{"denom": "peaka", "amount": "1"}], voting_period="18s", expedited_voting_period="6s")
         genesis_path.write_text(json.dumps(genesis))
         self.save("test-only-params", params)
         for address in self.addresses.values():
@@ -197,7 +207,7 @@ class Rehearsal:
         self.save("binary", {"sha256": hashlib.sha256(self.binary.read_bytes()).hexdigest(),
                              "version": self.cli("version").strip(), "chain_id": self.chain})
 
-    def start(self, i, peer_ports=None):
+    def start(self, i, peer_ports=None, registration_simulation=False):
         ports = peer_ports if peer_ports is not None else [self.base + 100*j - 1 for j in range(4)]
         peers = ",".join(f"{self.ids[j]}@127.0.0.1:{ports[j]}" for j in range(4) if j != i)
         # Test-only forwarding mode must not discover direct paths around gates.
@@ -205,11 +215,14 @@ class Rehearsal:
         log = (self.evidence / f"node{i}-{self.epoch}.log").open("w")
         self.logs.append(log)
         port = self.base + 100 * i
+        grpc = ["--grpc.enable=false"]
+        if registration_simulation:
+            grpc = ["--grpc.enable=true", "--grpc.address", f"127.0.0.1:{port+1}"]
         self.processes[i] = subprocess.Popen(
             [str(self.binary), "start", "--home", str(self.root / f"node{i}"),
              "--minimum-gas-prices", "0peaka", "--rpc.laddr", f"tcp://127.0.0.1:{port}",
              "--p2p.laddr", f"tcp://127.0.0.1:{port-1}", "--p2p.persistent_peers", peers,
-             "--grpc.enable=false", "--grpc-web.enable=false", "--api.enable=false", "--rpc.pprof_laddr", "", *extra],
+             *grpc, "--grpc-web.enable=false", "--api.enable=false", "--rpc.pprof_laddr", "", *extra],
             env=self.env, stdout=log, stderr=subprocess.STDOUT)
         self.epoch += 1
 
@@ -236,10 +249,10 @@ class Rehearsal:
     def activated(self, field, key_id):
         self.wait(lambda: int(self.policy()[field]) == key_id)
 
-    def proof(self, name, key_id, role, purpose, policy_version):
+    def proof(self, name, key_id, role, purpose, policy_version, owner="owner"):
         params = self.query("pqcauth", "params")["params"]
         return json.loads(self.cli("tx", "pqcauth", "create-key-proof", name,
-                         self.addresses["owner"], key_id, role, purpose,
+                         self.addresses[owner], key_id, role, purpose,
                          "--policy-version", policy_version, "--network-id-base64", params["network_id"],
                          "--chain-id", self.chain, "--keyring-backend", "test"))
 
@@ -270,6 +283,93 @@ class Rehearsal:
                 self.addresses["owner"], sender="recipient")
         assert before - self.balance(self.addresses["owner"]) == 100000
 
+    def upgrade_registered_account(self):
+        assert self.cli("version").strip() == "v1.1.1"
+        target = "v1.2.0"
+        before = self.policy()
+        keys = [self.query("pqcauth", "key", self.addresses["owner"], str(i)) for i in (1, 2)]
+        height = self.height() + 50
+        gov = self.query("auth", "module-account", "gov")["account"]
+        gov = gov.get("value", gov)
+        authority = gov.get("base_account", gov)["address"]
+        proposal = self.save("upgrade-proposal", {
+            "messages": [{"@type": "/cosmos.upgrade.v1beta1.MsgSoftwareUpgrade",
+                          "authority": authority, "plan": {"name": target, "height": str(height)}}],
+            "deposit": "1peaka", "metadata": "", "title": "Isolated PQCAuth upgrade",
+            "summary": "Activate the new transaction validation rules", "expedited": False})
+        # The validator account pays governance fees independently of the transfer fixture.
+        self.tx("submit-upgrade", "gov", "submit-proposal", proposal, sender="val0")
+        for i in range(4):
+            self.receipt(f"vote-{i}", self.cli("tx", "gov", "vote", "1", "yes", "--from", f"val{i}", *self.tx_flags, node=i))
+        self.wait(lambda: self.query("gov", "proposal", "1")["proposal"]["status"] == "PROPOSAL_STATUS_PASSED")
+        self.stop(3)
+        previous = self.binary
+        self.binary = self.candidate
+        try:
+            self.start(3)
+            assert self.processes[3].wait(timeout=15) != 0
+            assert "requires its scheduled upgrade" in Path(self.logs[-1].name).read_text()
+        finally:
+            self.stop(3)
+            self.binary = previous
+        self.start(3)
+        def halted():
+            for i in range(4):
+                path = self.root / f"node{i}/data/upgrade-info.json"
+                if not path.exists():
+                    return False
+                plan = json.loads(path.read_text())
+                if plan["name"] != target or int(plan["height"]) != height:
+                    return False
+            return True
+        self.wait(halted)
+        for i in list(self.processes):
+            self.stop(i)
+        self.binary = self.candidate
+        assert self.cli("version").strip() == target
+        for i in range(4):
+            self.start(i, registration_simulation=i == 0)
+        self.wait(lambda: self.height() >= height + 2)
+        self.agreement("upgrade-agreement")
+        assert self.policy() == before
+        assert keys == [self.query("pqcauth", "key", self.addresses["owner"], str(i)) for i in (1, 2)]
+        self.save("upgrade-result", {"height": height, "from": "v1.1.1", "to": target,
+                  "premature_start_rejected": True, "registered_policy_and_keys_preserved": True,
+                  "candidate_sha256": hashlib.sha256(self.binary.read_bytes()).hexdigest()})
+
+    def check_registration_cli(self):
+        owner = "enrollee"
+        address = self.addresses[owner]
+        signing = self.proof("enrollee-signing", 1, "signing", "register-signing", 0, owner)
+        recovery = self.proof("enrollee-recovery", 2, "recovery", "register-recovery", 0, owner)
+        args = ["tx", "pqcauth", "register-key", "1", signing["public_key_base64"], signing["proof_base64"],
+                "--recovery-public-key-base64", recovery["public_key_base64"],
+                "--recovery-proof-base64", recovery["proof_base64"]]
+        before = self.query("auth", "account", address)
+        unsigned = json.loads(self.cli(*args, "--from", owner, *self.tx_flags, "--generate-only"))
+        assert unsigned["body"]["messages"][0]["owner"] == address
+        self.cli(*args, "--from", address, *self.tx_flags, "--dry-run", "--acknowledge-independent-factors")
+        args += ["--from", owner]
+        flags = [flag for flag in self.tx_flags if flag != "-y"]
+        cancelled = self.run(*args, *flags, stdin="n\n")
+        assert cancelled.returncode != 0 and "registration broadcast cancelled" in cancelled.stderr
+
+        # An intentionally unaffordable fee yields an ordinary CheckTx rejection.
+        flags = self.tx_flags
+        flags[flags.index("--fees") + 1] = "100000000000000000000000001peaka"
+        rejected = self.run(*args, *flags)
+        response = json.loads(rejected.stdout)
+        assert rejected.returncode != 0 and int(response["code"]) != 0
+        assert "insufficient" in response["raw_log"].lower(), response["raw_log"]
+        assert self.query("auth", "account", address) == before
+        receipt = self.receipt("register-after-upgrade", self.cli(*args, *self.tx_flags))
+        self.wait(lambda: self.height() > int(receipt["height"]))
+        policy = self.query("pqcauth", "account", address)["policy"]
+        assert policy["self_enforced"] and int(policy["current_signing_key_id"]) == 1 and int(policy["recovery_key_id"]) == 2
+        self.save("registration-cli", {"generate_only": True, "dry_run": True, "cancel_exit": cancelled.returncode,
+                  "rejected_exit": rejected.returncode, "check_tx_code": response["code"], "codespace": response["codespace"],
+                  "account_unchanged_before_broadcast": True, "registration_txhash": receipt["txhash"], "active_policy": policy})
+
     def lifecycle(self):
         self.tx("pre-enrollment-authz", "authz", "grant", self.addresses["recipient"],
                 "generic", "--msg-type", "/cosmos.bank.v1beta1.MsgSend")
@@ -280,6 +380,9 @@ class Rehearsal:
         self.tx("register", "pqcauth", "register-key", "1", p["public_key_base64"], p["proof_base64"],
                 "--recovery-public-key-base64", r["public_key_base64"], "--recovery-proof-base64", r["proof_base64"])
         self.activated("current_signing_key_id", 1)
+        if self.binary != self.candidate:
+            self.upgrade_registered_account()
+            self.check_registration_cli()
         self.delegated_use("after-enrollment")
         self.bundle("offline-transfer", "factor0")
         stale = self.bundle("pre-rotation", "factor0", broadcast=False)
@@ -442,6 +545,7 @@ if __name__ == "__main__":
         signal.signal(signum, interrupted)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True)
+    parser.add_argument("--upgrade-from", help="start with the released v1.1.1 binary and switch at the approved v1.2.0 height")
     parser.add_argument("--work-dir", required=True, help="new directory; existing runs are never overwritten")
     parser.add_argument("--rpc-port", type=int, default=DEFAULT_RPC_PORT)
     parser.add_argument("--rounds", type=int, default=8)

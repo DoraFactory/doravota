@@ -87,7 +87,11 @@ func generateOrBroadcastRecoveryTx(
 		}
 		message.ExpectedRecoveryDelayBlocks = response.Params.EffectiveRecoveryDelayBlocks()
 	}
-	algorithm, err := types.CryptoAlgorithm(types.Algorithm_ALGORITHM_ML_DSA_65)
+	key, err := types.NewQueryClient(clientCtx).Key(queryCtx, &types.QueryKeyRequest{Owner: message.Owner, KeyId: message.RecoveryKeyId})
+	if err != nil {
+		return fmt.Errorf("query registered recovery key: %w", err)
+	}
+	algorithm, err := types.CryptoAlgorithm(key.Key.Algorithm)
 	if err != nil {
 		return err
 	}

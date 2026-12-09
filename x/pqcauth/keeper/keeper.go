@@ -68,6 +68,19 @@ func (k Keeper) GetParams(ctx sdk.Context) types.Params {
 	return params
 }
 
+// ValidateStoredParams checks the persisted record before recording upgrade activation.
+func (k Keeper) ValidateStoredParams(ctx sdk.Context) error {
+	raw := ctx.KVStore(k.storeKey).Get(types.ParamsKey)
+	if raw == nil {
+		return types.ErrInconsistentState.Wrap("missing persisted pqcauth parameters")
+	}
+	var params types.Params
+	if err := k.cdc.Unmarshal(raw, &params); err != nil {
+		return fmt.Errorf("decode persisted pqcauth parameters: %w", err)
+	}
+	return params.Validate()
+}
+
 func (k Keeper) SetParams(ctx sdk.Context, params types.Params) error {
 	if err := params.Validate(); err != nil {
 		return err

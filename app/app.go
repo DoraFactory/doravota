@@ -737,6 +737,9 @@ func (app *App) PreBlocker(ctx sdk.Context, _ *abci.RequestFinalizeBlock) (*sdk.
 			return nil, fmt.Errorf("PQC Auth activation is required before block execution")
 		}
 	}
+	if err := app.checkPQCValidationHeight(ctx, ctx.BlockHeight()); err != nil {
+		return nil, err
+	}
 	result, err := app.mm.PreBlock(ctx)
 	if err != nil {
 		return nil, err
@@ -755,6 +758,9 @@ func (app *App) PreBlocker(ctx sdk.Context, _ *abci.RequestFinalizeBlock) (*sdk.
 	active, err = aminoUpgrade.IsActive(ctx, app.keys[upgradetypes.StoreKey])
 	if err != nil || !active {
 		return nil, fmt.Errorf("%s activation did not complete: %v", aminoUpgrade.UpgradeName, err)
+	}
+	if !app.pqcValidationActive(ctx) {
+		return nil, fmt.Errorf("%s activation marker missing after pre-block", PQCValidationUpgradeName)
 	}
 	return result, nil
 }
@@ -778,6 +784,9 @@ func (app *App) InitChainer(ctx sdk.Context, req *abci.RequestInitChain) (*abci.
 	if _, present := genesisState[wasmarchive.StoreKey]; present {
 		return nil, fmt.Errorf("live wasm genesis is unsupported; use an explicitly exported wasm_archive genesis")
 	}
+	if raw := genesisState[pqcauthtypes.ModuleName]; len(raw) == 0 || string(raw) == "null" {
+		return nil, fmt.Errorf("missing pqcauth genesis")
+	}
 	versions := app.mm.GetVersionMap()
 	versions[wasmarchive.GenesisKey] = 1
 	if err := app.UpgradeKeeper.SetModuleVersionMap(ctx, versions); err != nil {
@@ -791,6 +800,9 @@ func (app *App) InitChainer(ctx sdk.Context, req *abci.RequestInitChain) (*abci.
 		return nil, err
 	}
 	aminoUpgrade.InitGenesis(ctx, app.keys[upgradetypes.StoreKey])
+	if err := app.markPQCValidationActive(ctx); err != nil {
+		return nil, err
+	}
 	return response, nil
 }
 
@@ -960,14 +972,5 @@ func (app *App) setupUpgradeHandlers() {
 		func(context.Context, upgradetypes.Plan, module.VersionMap) (module.VersionMap, error) {
 			return nil, fmt.Errorf("complete v1.0.0 using its released binary before installing PQC Auth")
 		})
-
-	info, err := app.UpgradeKeeper.ReadUpgradeInfoFromDisk()
-	if err != nil {
-		panic(err)
-	}
-	if info.Name == PQCAuthUpgradeName && !app.UpgradeKeeper.IsSkipHeight(info.Height) {
-		changes := storetypes.StoreUpgrades{Added: []string{pqcauthtypes.StoreKey}}
-		app.SetStoreLoader(upgradetypes.UpgradeStoreLoader(info.Height, &changes))
-	}
 
 }

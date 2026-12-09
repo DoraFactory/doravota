@@ -17,7 +17,45 @@ import (
 // It is not a published release tag or an approved mainnet schedule.
 const PQCAuthUpgradeName = "v1.1.0"
 
+const PQCValidationUpgradeName = "v1.2.0"
+
+const pqcValidationMarker = "vota/pqcauth/validation/v1.2.0"
+
+func (app *App) markPQCValidationActive(ctx sdk.Context) error {
+	if err := app.PQCAuthKeeper.ValidateStoredParams(ctx); err != nil {
+		return err
+	}
+	ctx.KVStore(app.keys[upgradetypes.StoreKey]).Set([]byte(pqcValidationMarker), []byte{1})
+	return nil
+}
+
+func (app *App) pqcValidationActive(ctx sdk.Context) bool {
+	return ctx.KVStore(app.keys[upgradetypes.StoreKey]).Has([]byte(pqcValidationMarker))
+}
+
+// Fresh genesis and the scheduled upgrade both persist the activation in the
+// upgrade store. A local upgrade-info file alone cannot authorize activation.
+func (app *App) checkPQCValidationHeight(ctx sdk.Context, nextHeight int64) error {
+	if app.pqcValidationActive(ctx) {
+		return nil
+	}
+	plan, err := app.UpgradeKeeper.GetUpgradePlan(ctx)
+	if err != nil || plan.Name != PQCValidationUpgradeName || plan.Height != nextHeight || app.UpgradeKeeper.IsSkipHeight(nextHeight) {
+		return fmt.Errorf("%s requires its scheduled upgrade at height %d", PQCValidationUpgradeName, nextHeight)
+	}
+	return nil
+}
+
 func (app *App) registerPQCAuthUpgrade() {
+	app.UpgradeKeeper.SetUpgradeHandler(PQCValidationUpgradeName, func(goCtx context.Context, _ upgradetypes.Plan, from module.VersionMap) (module.VersionMap, error) {
+		if from[pqctypes.ModuleName] != 4 {
+			return nil, fmt.Errorf("%s requires PQCAuth module version 4", PQCValidationUpgradeName)
+		}
+		if err := app.markPQCValidationActive(sdk.UnwrapSDKContext(goCtx)); err != nil {
+			return nil, err
+		}
+		return from, nil
+	})
 	app.UpgradeKeeper.SetUpgradeHandler(PQCAuthUpgradeName, func(goCtx context.Context, _ upgradetypes.Plan, from module.VersionMap) (module.VersionMap, error) {
 		ctx := sdk.UnwrapSDKContext(goCtx)
 		active, err := aminoUpgrade.IsActive(ctx, app.keys[upgradetypes.StoreKey])

@@ -55,8 +55,9 @@ func (d VerifyPQCDecorator) AnteHandle(
 		}
 	}
 	for _, msg := range tx.GetMsgs() {
-		if _, enrolling := msg.(*types.MsgRegisterKey); enrolling {
-			// Enrollment requires the same signing capability as protection.
+		switch msg.(type) {
+		case *types.MsgRegisterKey, *types.MsgRecoverKey:
+			// Both operations require DIRECT even without a transaction-level PQC factor.
 			if err := requireDirectSignMode(tx, simulate); err != nil {
 				return ctx, err
 			}

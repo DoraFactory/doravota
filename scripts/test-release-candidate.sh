@@ -28,7 +28,7 @@ python3 scripts/check-test-results.py "$results/unit.jsonl" \
  TestPQCAuthRecheckRequiresOrderedLifecycle \
  TestPQCAuthRecheckEvictsStaleRecoveryDuringPendingPolicy \
  TestPQCAuthRecheckBoundedSevenSigners \
- TestPQCAuthRegistrationRequiresDirect \
+ TestPQCAuthRegistrationRequiresDirect TestPQCAuthRecoveryRequiresDirectWithProtectionOff \
  TestPQCAuthOpenRegistrationCanRetryAfterMessageFailure \
  TestPQCAuthProposalPreservesSequenceDependencies \
  TestPQCAuthFreshClassicSDKDryRun \
@@ -52,7 +52,7 @@ python3 scripts/check-test-results.py "$results/unit.jsonl" \
  TestPQCAuthProposalPreservesSDKGasPolicy \
  TestPQCAuthCandidateUpgradePreservesExistingFeegrants \
  TestVersionedUpgradeHandlerRegistration \
- TestMaintenanceReleaseKeepsUpgradeHandlers \
+ TestPQCValidationReleasePlan TestPQCValidationUpgradeBoundary TestPQCValidationRequiresMarkerInUpgradeBlock TestPQCValidationRequiresInitializedParams \
  TestAminoUpgradeLifecycle \
  TestPQCAuthRequiresV101Activation \
  TestIBCCompatDescriptorOnlyChange \
@@ -86,7 +86,7 @@ python3 scripts/check-test-results.py "$results/unit.jsonl" \
  TestRecoveryAuthorizationBindsCompleteTransactionIntent \
  TestRecoveryEscapeRequiresSingleTopLevelMessage \
  TestFullPauseAllowsOnlyProtectedRecoveryEscapeExtension \
- TestPQCWireRejectsAmplificationBeforeDecode TestPQCWirePreflightBoundaries \
+ TestPQCWireRejectsAmplificationBeforeDecode TestPQCWirePreflightBoundaries TestPQCWireCanonicalEnvelope \
  TestFixedExtensionCaps \
  TestIndirectExecutionContainersRejectPQCAuthLifecycleMessages \
  TestIndirectExecutionInspectionRecursesAndPreservesOrdinaryMessages \
@@ -107,7 +107,7 @@ python3 scripts/check-test-results.py "$results/unit.jsonl" \
  TestEmergencyUpdatePreservesPendingRestrictions \
  TestEmergencyUpdateCannotInjectOtherChanges \
  TestEmergencyExpiryDoesNotResurrectAtPendingActivation \
- TestAuditStateRejectsInactiveCurrentKeys \
+ TestAuditStateRejectsInactiveCurrentKeys TestAuditRequiresValidPersistedParams \
  TestLifecycleMessagesRequireExactAnteAuthorization \
  TestAllLifecycleServersRejectMissingOrDifferentAnteAuthorization \
  TestZeroHeightExportRequiresHeightIndependentPQCState \
@@ -116,7 +116,7 @@ python3 scripts/check-test-results.py "$results/unit.jsonl" \
  TestKeyHistoryRetentionBeyondDefaultPage TestCancelledRecoveryHistoryDoesNotBlockLaterRotation
 python3 scripts/check-test-results.py "$results/unit.jsonl" \
  --package github.com/DoraFactory/doravota/x/pqcauth/types \
-  TestPhaseOneLaunchDelayDefaults \
+  TestPhaseOneLaunchDelayDefaults TestGenesisRecordsRequireTheirOwnPolicy \
  TestPhaseOneRejectsGlobalRequired \
  TestEmergencyIntentWireJSONAndSignBytes \
  TestIndependentEmergencyValidationAndCodec \
@@ -124,7 +124,7 @@ python3 scripts/check-test-results.py "$results/unit.jsonl" \
    TestPQCVerificationPriceCapacity TestSimplifiedParamsReserveRemovedFields TestLegacyPricesCannotSilentlyInitializeNewSchema
 python3 scripts/check-test-results.py "$results/unit.jsonl" \
  --package github.com/DoraFactory/doravota/x/pqcauth \
- TestKeyHistoryOutOfOrderRetirementGenesisRoundTrip TestIndependentEmergencyExportImport
+ TestInitGenesisImportsStateAndDerivesMissingSequence TestPendingRegistrationAndRecoveryGenesisRoundTrip TestKeyHistoryOutOfOrderRetirementGenesisRoundTrip TestIndependentEmergencyExportImport
 if ! go test ./app -run '^TestApp(StateDeterminism|ImportExport|SimulationAfterImport)$' \
  -Enabled=true -Seed=42 -NumBlocks=10 -BlockSize=5 -Commit=true -count=1 -timeout=180s \
  -json >"$results/simulations.jsonl" 2>"$results/simulations.stderr.log"; then

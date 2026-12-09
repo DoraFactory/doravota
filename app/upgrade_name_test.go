@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
@@ -17,6 +18,8 @@ import (
 	aminoUpgrade "github.com/DoraFactory/doravota/app/upgrades/amino"
 	"github.com/DoraFactory/doravota/app/upgrades/sdk055"
 	"github.com/DoraFactory/doravota/app/wasmarchive"
+	pqctypes "github.com/DoraFactory/doravota/x/pqcauth/types"
+	abci "github.com/cometbft/cometbft/abci/types"
 	tmproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
 	upgrade "github.com/cosmos/cosmos-sdk/x/upgrade"
@@ -31,7 +34,7 @@ func TestVersionedUpgradeHandlerRegistration(t *testing.T) {
 	instance := app.New(log.NewNopLogger(), db, nil, true, map[int64]bool{},
 		simulationHome(t, opts), 0, app.MakeEncodingConfig(), opts,
 		baseapp.SetChainID("upgrade-name-test"))
-	for _, name := range []string{"0.3.1", "0.4.0", "0.4.2", "0.4.3", "0.4.4", "0.5.0", "v1.0.0", "v1.0.1", "v1.1.0"} {
+	for _, name := range []string{"0.3.1", "0.4.0", "0.4.2", "0.4.3", "0.4.4", "0.5.0", "v1.0.0", "v1.0.1", "v1.1.0", "v1.2.0"} {
 		require.True(t, instance.UpgradeKeeper.HasHandler(name), name)
 	}
 	require.False(t, instance.UpgradeKeeper.HasHandler("wasm-retirement"))
@@ -44,7 +47,7 @@ func TestVersionedUpgradeHandlerRegistration(t *testing.T) {
 // A completed legacy upgrade must pass the SDK downgrade check without
 // re-running its handler or changing the module version map.
 func TestCompletedLegacyUpgradeRemainsRecognized(t *testing.T) {
-	for _, name := range []string{"0.3.1", "0.4.0", "0.4.2", "0.4.3", "0.4.4", "v1.0.0", "v1.0.1", "v1.1.0"} {
+	for _, name := range []string{"0.3.1", "0.4.0", "0.4.2", "0.4.3", "0.4.4", "v1.0.0", "v1.0.1", "v1.1.0", "v1.2.0"} {
 		t.Run(name, func(t *testing.T) {
 			a := policyTestApp(t)
 			ctx := a.NewContextLegacy(true, tmproto.Header{}).WithHeaderInfo(header.Info{Height: 101})
@@ -78,18 +81,85 @@ func TestCompletedLegacyUpgradeRemainsRecognized(t *testing.T) {
 	}
 }
 
-// Rolling maintenance releases retain the existing governance handlers.
-func TestMaintenanceReleaseKeepsUpgradeHandlers(t *testing.T) {
+// The release version and scheduled activation name must match on both networks.
+func TestPQCValidationReleasePlan(t *testing.T) {
 	raw, err := os.ReadFile("../VERSION")
 	require.NoError(t, err)
 	name := strings.TrimSpace(string(raw))
-	require.Equal(t, "v1.1.1", strings.SplitN(name, "-", 2)[0])
+	require.Equal(t, app.PQCValidationUpgradeName, name)
 	instance := policyTestApp(t)
 	require.False(t, instance.UpgradeKeeper.HasHandler("v1.1.1"))
-	require.False(t, instance.UpgradeKeeper.HasHandler(name))
+	require.True(t, instance.UpgradeKeeper.HasHandler(name))
 	// Historical migration identities must not be renamed to the new candidate.
 	require.Equal(t, "v1.0.1", aminoUpgrade.UpgradeName)
 	require.Equal(t, "v1.0.0", sdk055.UpgradeName)
 	require.Equal(t, "v1.0.0", wasmarchive.UpgradeName)
 	require.Equal(t, "v1.1.0", app.PQCAuthUpgradeName)
+}
+
+func TestPQCValidationUpgradeBoundary(t *testing.T) {
+	c := newPQCChain(t)
+	a := c.app
+	ctx := a.NewNextBlockContext(tmproto.Header{ChainID: "policy-test", Height: 20}).WithHeaderInfo(header.Info{Height: 20})
+	store := ctx.KVStore(a.GetKey(upgradetypes.StoreKey))
+	store.Delete([]byte("vota/pqcauth/validation/v1.2.0"))
+	before, err := a.UpgradeKeeper.GetModuleVersionMap(ctx)
+	require.NoError(t, err)
+	params := a.PQCAuthKeeper.GetParams(ctx)
+	_, err = a.PreBlocker(ctx, nil)
+	require.ErrorContains(t, err, app.PQCValidationUpgradeName)
+	plan := upgradetypes.Plan{Name: app.PQCValidationUpgradeName, Height: 21}
+	require.NoError(t, a.UpgradeKeeper.ScheduleUpgrade(ctx, plan))
+	_, err = a.PreBlocker(ctx, nil)
+	require.ErrorContains(t, err, app.PQCValidationUpgradeName)
+	ctx = ctx.WithBlockHeight(21).WithHeaderInfo(header.Info{Height: 21})
+	_, err = a.PreBlocker(ctx, nil)
+	require.NoError(t, err)
+	done, err := a.UpgradeKeeper.GetDoneHeight(ctx, plan.Name)
+	require.NoError(t, err)
+	require.EqualValues(t, 21, done)
+	after, err := a.UpgradeKeeper.GetModuleVersionMap(ctx)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	require.Equal(t, params, a.PQCAuthKeeper.GetParams(ctx))
+	ctx = ctx.WithBlockHeight(22).WithHeaderInfo(header.Info{Height: 22})
+	_, err = a.PreBlocker(ctx, nil)
+	require.NoError(t, err)
+}
+
+func TestPQCValidationRequiresMarkerInUpgradeBlock(t *testing.T) {
+	a := newPQCChain(t).app
+	ctx := a.NewNextBlockContext(tmproto.Header{ChainID: "policy-test", Height: 20}).WithHeaderInfo(header.Info{Height: 20})
+	ctx.KVStore(a.GetKey(upgradetypes.StoreKey)).Delete([]byte("vota/pqcauth/validation/v1.2.0"))
+	plan := upgradetypes.Plan{Name: app.PQCValidationUpgradeName, Height: 21}
+	require.NoError(t, a.UpgradeKeeper.ScheduleUpgrade(ctx, plan))
+	// A handler reporting success without writing the marker must fail at H.
+	a.UpgradeKeeper.SetUpgradeHandler(plan.Name, func(_ context.Context, _ upgradetypes.Plan, versions module.VersionMap) (module.VersionMap, error) {
+		return versions, nil
+	})
+	ctx = ctx.WithBlockHeight(plan.Height).WithHeaderInfo(header.Info{Height: plan.Height})
+	_, err := a.PreBlocker(ctx, nil)
+	require.ErrorContains(t, err, "activation marker missing after pre-block")
+}
+
+func TestPQCValidationRequiresInitializedParams(t *testing.T) {
+	a := newPQCChain(t).app
+	ctx := a.NewNextBlockContext(tmproto.Header{ChainID: "policy-test", Height: 21}).WithHeaderInfo(header.Info{Height: 21})
+	upgrades := ctx.KVStore(a.GetKey(upgradetypes.StoreKey))
+	marker := []byte("vota/pqcauth/validation/v1.2.0")
+	upgrades.Delete(marker)
+	for _, data := range []string{`{}`, `{"pqcauth":null}`} {
+		_, err := a.InitChainer(ctx, &abci.RequestInitChain{AppStateBytes: []byte(data)})
+		require.ErrorContains(t, err, "missing pqcauth genesis")
+		require.False(t, upgrades.Has(marker))
+	}
+
+	paramsStore := ctx.KVStore(a.GetKey(pqctypes.StoreKey))
+	plan := upgradetypes.Plan{Name: app.PQCValidationUpgradeName, Height: 21}
+	paramsStore.Delete(pqctypes.ParamsKey)
+	require.ErrorContains(t, a.UpgradeKeeper.ApplyUpgrade(ctx, plan), "missing persisted pqcauth parameters")
+	require.False(t, upgrades.Has(marker))
+	paramsStore.Set(pqctypes.ParamsKey, []byte{0xff})
+	require.Error(t, a.UpgradeKeeper.ApplyUpgrade(ctx, plan))
+	require.False(t, upgrades.Has(marker))
 }

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"time"
 
+	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
+
 	"github.com/cosmos/cosmos-sdk/store/v2/rootmulti"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
@@ -67,6 +69,12 @@ func (app *App) loadStartupCheckContext() error {
 func (app *App) LoadLatestVersion() error {
 	if err := app.BaseApp.LoadLatestVersion(); err != nil {
 		return err
+	}
+	if h := app.LastBlockHeight(); h > 0 {
+		ctx := app.NewUncachedContext(true, cmtproto.Header{Height: h})
+		if err := app.checkPQCValidationHeight(ctx, h+1); err != nil {
+			return err
+		}
 	}
 	return app.loadStartupCheckContext()
 }

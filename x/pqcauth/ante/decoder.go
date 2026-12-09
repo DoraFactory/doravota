@@ -4,9 +4,7 @@ import (
 	"bytes"
 
 	errorsmod "cosmossdk.io/errors"
-	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
-	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
 
 	"github.com/DoraFactory/doravota/x/pqcauth/types"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -35,31 +33,17 @@ func CanonicalPQCAuthTxDecoder(next sdk.TxDecoder) sdk.TxDecoder {
 // generated decoder allocates them, then verifies original wire encoding.
 // Governed limits, placement and cryptographic checks remain in Ante.
 func ValidateCanonicalPQCAuthWire(txBytes []byte) error {
-	if err := preflightPQCWire(txBytes); err != nil {
+	value, err := preflightPQCWire(txBytes)
+	if err != nil || value == nil {
 		return err
 	}
-	var raw txtypes.TxRaw
-	if err := raw.Unmarshal(txBytes); err != nil {
-		return err
+	var extension types.ExtensionPQCAuth
+	if err := extension.Unmarshal(value); err != nil {
+		return errorsmod.Wrap(types.ErrInvalidExtension, "cannot decode pqcauth extension")
 	}
-	var body txtypes.TxBody
-	if err := body.Unmarshal(raw.BodyBytes); err != nil {
-		return err
-	}
-	for _, options := range [][]*codectypes.Any{body.ExtensionOptions, body.NonCriticalExtensionOptions} {
-		for _, option := range options {
-			if option == nil || option.TypeUrl != types.ExtensionPQCAuthTypeURL {
-				continue
-			}
-			var extension types.ExtensionPQCAuth
-			if err := extension.Unmarshal(option.Value); err != nil {
-				return errorsmod.Wrap(types.ErrInvalidExtension, "cannot decode pqcauth extension")
-			}
-			canonical, err := extension.Marshal()
-			if err != nil || !bytes.Equal(canonical, option.Value) {
-				return errorsmod.Wrap(types.ErrInvalidExtension, "non-canonical pqcauth extension encoding")
-			}
-		}
+	canonical, err := extension.Marshal()
+	if err != nil || !bytes.Equal(canonical, value) {
+		return errorsmod.Wrap(types.ErrInvalidExtension, "non-canonical pqcauth extension encoding")
 	}
 	return nil
 }
@@ -100,9 +84,15 @@ func walkWire(raw []byte, visit func(protowire.Number, []byte) error) error {
 	return nil
 }
 
-func preflightPQCWire(raw []byte) error {
-	count := 0
-	return walkWire(raw, func(field protowire.Number, body []byte) error {
+// A canonical Any contains exactly the type URL followed by its encoded value.
+var pqcAnyPrefix = protowire.AppendTag(
+	protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), extensionPQCAuthTypeURLBytes),
+	2, protowire.BytesType,
+)
+
+func preflightPQCWire(raw []byte) ([]byte, error) {
+	var extension []byte
+	err := walkWire(raw, func(field protowire.Number, body []byte) error {
 		if field != 1 {
 			return nil
 		}
@@ -110,28 +100,37 @@ func preflightPQCWire(raw []byte) error {
 			if field != 1023 && field != 2047 {
 				return nil
 			}
-			var url, value []byte
+			isPQC := false
 			if err := walkWire(option, func(field protowire.Number, data []byte) error {
-				if field == 1 {
-					url = data
-				}
-				if field == 2 {
-					value = data
+				if field == 1 && bytes.Equal(data, extensionPQCAuthTypeURLBytes) {
+					isPQC = true
 				}
 				return nil
 			}); err != nil {
 				return err
 			}
-			if !bytes.Equal(url, extensionPQCAuthTypeURLBytes) {
+			if !isPQC {
 				return nil
 			}
-			count++
-			if count > 1 {
+			if extension != nil {
 				return types.ErrInvalidExtension.Wrap("duplicate pqcauth extension")
 			}
-			return preflightPQCExtension(value, types.AbsoluteMaxPQCAuthBytes, types.AbsoluteMaxPQCSigners)
+			payload, ok := bytes.CutPrefix(option, pqcAnyPrefix)
+			if !ok {
+				return types.ErrInvalidExtension.Wrap("non-canonical pqcauth Any")
+			}
+			value, n := protowire.ConsumeBytes(payload)
+			if n < 0 || n != len(payload) || n != protowire.SizeBytes(len(value)) {
+				return types.ErrInvalidExtension.Wrap("non-canonical pqcauth Any")
+			}
+			if err := preflightPQCExtension(value, types.AbsoluteMaxPQCAuthBytes, types.AbsoluteMaxPQCSigners); err != nil {
+				return err
+			}
+			extension = value
+			return nil
 		})
 	})
+	return extension, err
 }
 
 func preflightPQCExtension(raw []byte, maxBytes, maxSigners uint32) error {
@@ -139,7 +138,7 @@ func preflightPQCExtension(raw []byte, maxBytes, maxSigners uint32) error {
 		return types.ErrInvalidExtension.Wrap("pqcauth extension exceeds size limit")
 	}
 	count := uint32(0)
-	return walkWire(raw, func(field protowire.Number, _ []byte) error {
+	err := walkWire(raw, func(field protowire.Number, _ []byte) error {
 		if field == 2 {
 			count++
 			if count > maxSigners {
@@ -148,4 +147,11 @@ func preflightPQCExtension(raw []byte, maxBytes, maxSigners uint32) error {
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return types.ErrInvalidExtension.Wrap("empty pqcauth signer entries")
+	}
+	return nil
 }

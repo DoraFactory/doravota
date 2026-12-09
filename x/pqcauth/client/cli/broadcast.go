@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	pqcauthclient "github.com/DoraFactory/doravota/x/pqcauth/client"
+	"github.com/DoraFactory/doravota/x/pqcauth/types"
 )
 
 func generateOrBroadcastProtectedTx(
@@ -21,7 +22,7 @@ func generateOrBroadcastProtectedTx(
 	privateKeyPath string,
 	messages ...sdk.Msg,
 ) error {
-	ctx, flagSet := command.Context(), command.Flags()
+	flagSet := command.Flags()
 	keyName, _ := flagSet.GetString(flagPQCKey)
 	if keyName != "" && privateKeyPath != "" {
 		return errors.New("keyring and legacy file options are mutually exclusive")
@@ -122,6 +123,43 @@ func generateOrBroadcastProtectedTx(
 		return err
 	}
 
+	return confirmSignAndBroadcast(command, clientCtx, txf, builder, "protected transaction")
+}
+
+func generateOrBroadcastRegistration(command *cobra.Command, clientCtx client.Context, msg *types.MsgRegisterKey) error {
+	txf, err := sdktx.NewFactoryCLI(clientCtx, command.Flags())
+	if err != nil {
+		return err
+	}
+	if clientCtx.GenerateOnly || clientCtx.IsAux || clientCtx.Simulate {
+		return sdktx.GenerateOrBroadcastTxWithFactory(clientCtx, txf, msg)
+	}
+	if err := msg.ValidateBasic(); err != nil {
+		return err
+	}
+	txf, err = txf.Prepare(clientCtx)
+	if err != nil {
+		return err
+	}
+	if txf.SimulateAndExecute() {
+		if clientCtx.Offline {
+			return errors.New("cannot estimate gas in offline mode")
+		}
+		_, gas, err := sdktx.CalculateGas(clientCtx, txf, msg)
+		if err != nil {
+			return err
+		}
+		txf = txf.WithGas(gas)
+		fmt.Fprintln(command.ErrOrStderr(), sdktx.GasEstimateResponse{GasEstimate: gas})
+	}
+	builder, err := txf.BuildUnsignedTx(msg)
+	if err != nil {
+		return err
+	}
+	return confirmSignAndBroadcast(command, clientCtx, txf, builder, "registration")
+}
+
+func confirmSignAndBroadcast(command *cobra.Command, clientCtx client.Context, txf sdktx.Factory, builder client.TxBuilder, operation string) error {
 	if !clientCtx.SkipConfirm {
 		txBytes, err := clientCtx.TxConfig.TxJSONEncoder()(builder.GetTx())
 		if err != nil {
@@ -131,7 +169,7 @@ func generateOrBroadcastProtectedTx(
 			_, _ = fmt.Fprintln(command.ErrOrStderr(), string(txBytes))
 		}
 		ok, err := input.GetConfirmation(
-			"confirm protected transaction before classical signing and broadcast",
+			"confirm "+operation+" before classical signing and broadcast",
 			bufio.NewReader(command.InOrStdin()),
 			command.ErrOrStderr(),
 		)
@@ -139,10 +177,10 @@ func generateOrBroadcastProtectedTx(
 			return err
 		}
 		if !ok {
-			return errors.New("protected transaction broadcast cancelled")
+			return fmt.Errorf("%s broadcast cancelled", operation)
 		}
 	}
-	if err := sdktx.Sign(ctx, txf, clientCtx.GetFromName(), builder, true); err != nil {
+	if err := sdktx.Sign(command.Context(), txf, clientCtx.GetFromName(), builder, true); err != nil {
 		return err
 	}
 	txBytes, err := clientCtx.TxConfig.TxEncoder()(builder.GetTx())

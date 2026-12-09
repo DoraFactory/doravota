@@ -22,6 +22,9 @@ func (k Keeper) AuditState(
 	genesis := types.GenesisState{Params: types.DefaultParams()}
 	owners := make(map[string]struct{})
 	store := ctx.KVStore(k.storeKey)
+	if !store.Has(types.ParamsKey) {
+		report.AddIssue(maxIssues, "missing_params", "", "missing persisted pqcauth parameters")
+	}
 	iterator := store.Iterator(nil, nil)
 	defer iterator.Close()
 
@@ -39,6 +42,7 @@ func (k Keeper) AuditState(
 				report.AddIssue(maxIssues, "unknown_storage_key", "", fmt.Sprintf("unknown key %X", storageKey))
 				continue
 			}
+			genesis.Params = types.Params{}
 			if err := k.cdc.Unmarshal(value, &genesis.Params); err != nil {
 				report.AddIssue(maxIssues, "params_decode_failure", "", err.Error())
 				genesis.Params = types.DefaultParams()

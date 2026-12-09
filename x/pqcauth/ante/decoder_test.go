@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"testing"
 
+	"google.golang.org/protobuf/encoding/protowire"
+
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
@@ -46,12 +48,12 @@ func TestPQCWireRejectsAmplificationBeforeDecode(t *testing.T) {
 }
 
 func TestPQCWirePreflightBoundaries(t *testing.T) {
-	for _, n := range []int{0, 1, 32} {
+	for _, n := range []int{1, 32} {
 		raw := append([]byte{8, 1}, bytes.Repeat([]byte{18, 0}, n)...)
 		require.NoError(t, preflightPQCExtension(raw, types.AbsoluteMaxPQCAuthBytes, types.AbsoluteMaxPQCSigners))
 	}
 	require.Error(t, preflightPQCExtension(bytes.Repeat([]byte{18, 0}, 3), 100, 2))
-	for _, raw := range [][]byte{{0xff}, {18, 0xff}, {0}, {0x0b}, {18, 3, 1}, {8, 0xff}} {
+	for _, raw := range [][]byte{nil, {8, 1}, {0xff}, {18, 0xff}, {0}, {0x0b}, {18, 3, 1}, {8, 0xff}} {
 		require.Error(t, preflightPQCExtension(raw, 100, 32))
 	}
 }
@@ -64,7 +66,7 @@ func FuzzPQCWirePreflightDoesNotPanic(f *testing.F) {
 			return
 		}
 		_ = preflightPQCExtension(raw, types.AbsoluteMaxPQCAuthBytes, types.AbsoluteMaxPQCSigners)
-		_ = preflightPQCWire(raw)
+		_, _ = preflightPQCWire(raw)
 	})
 }
 
@@ -106,9 +108,37 @@ func TestCanonicalPQCAuthTxDecoderDelegatesOrdinaryWire(t *testing.T) {
 	require.True(t, called)
 }
 
+func TestPQCWireCanonicalEnvelope(t *testing.T) {
+	field := func(number protowire.Number, value []byte) []byte {
+		return protowire.AppendBytes(protowire.AppendTag(nil, number, protowire.BytesType), value)
+	}
+	ext := encodedExtension(t, types.ExtensionPQCAuth{FormatVersion: types.FormatVersionV1,
+		Signatures: []types.SignerPQCSignature{validExtensionEntry()}})
+	url, value := field(1, []byte(ext.TypeUrl)), field(2, ext.Value)
+	wrap := func(option []byte) []byte { return field(1, field(1023, option)) }
+	require.NoError(t, ValidateCanonicalPQCAuthWire(wrap(append(bytes.Clone(url), value...))))
+	for _, option := range [][]byte{
+		append(bytes.Clone(value), url...),
+		append(append(bytes.Clone(url), value...), field(3, nil)...),
+		append(append(bytes.Clone(url), value...), value...),
+		append(append(bytes.Clone(url), field(1, []byte("/other"))...), value...),
+	} {
+		require.ErrorIs(t, ValidateCanonicalPQCAuthWire(wrap(option)), types.ErrInvalidExtension)
+	}
+	// An ordinary memo may mention the module without carrying an extension.
+	got, err := preflightPQCWire(field(1, field(2, []byte(ext.TypeUrl))))
+	require.NoError(t, err)
+	require.Nil(t, got)
+	for _, value := range [][]byte{nil, {8, 1}} {
+		tx := extensionOptionsTxStub{critical: []*codectypes.Any{{TypeUrl: ext.TypeUrl, Value: value}}}
+		_, _, err := ExtractExtension(tx, types.DefaultParams())
+		require.ErrorIs(t, err, types.ErrInvalidExtension)
+	}
+}
+
 func encodedWireTx(t *testing.T, nonCanonical, nonCritical bool) []byte {
 	t.Helper()
-	extension := types.ExtensionPQCAuth{FormatVersion: types.FormatVersionV1}
+	extension := types.ExtensionPQCAuth{FormatVersion: types.FormatVersionV1, Signatures: []types.SignerPQCSignature{validExtensionEntry()}}
 	value, err := extension.Marshal()
 	require.NoError(t, err)
 	if nonCanonical {

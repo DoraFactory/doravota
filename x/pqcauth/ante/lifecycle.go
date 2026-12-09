@@ -229,6 +229,17 @@ func (d VerifyPQCDecorator) validateLifecycleProofs(
 				!recoveryKey.IsEffective(ctx.BlockHeight()) {
 				return types.ErrKeyNotFound
 			}
+			algorithm, err := types.CryptoAlgorithm(recoveryKey.Algorithm)
+			if err != nil {
+				return err
+			}
+			_, signatureSize, err := pqccrypto.Sizes(algorithm)
+			if err != nil {
+				return err
+			}
+			if len(message.RecoverySignature) != signatureSize {
+				return types.ErrInvalidKeyProof.Wrapf("recovery signature length %d, want %d", len(message.RecoverySignature), signatureSize)
+			}
 			if err := types.ValidateDistinctRoleKeys(
 				message.NewSigningAlgorithm,
 				message.NewSigningPublicKey,
@@ -274,10 +285,6 @@ func (d VerifyPQCDecorator) validateLifecycleProofs(
 				return err
 			}
 			recoveryDoc, err := types.MarshalRecoverySignDocV1(recoverySignDoc)
-			if err != nil {
-				return err
-			}
-			algorithm, err := types.CryptoAlgorithm(recoveryKey.Algorithm)
 			if err != nil {
 				return err
 			}

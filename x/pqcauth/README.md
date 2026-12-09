@@ -7,9 +7,7 @@ The PQC factor is a registered public key, not a second spending account or a ne
 multisig address. A separate recovery key can replace the PQC signing factor;
 it cannot recover the classical private key.
 
-This README describes the current v1.1.0 candidate, not live-chain configuration
-or release approval. The candidate version is `v1.1.0`; a version string alone
-does not mean a release tag has been published or deployment approved.
+This guide describes PQCAuth in Dora Vota `v1.2.0`. Query the target chain for its active policy and parameters.
 
 ## Scope and restrictions
 
@@ -20,8 +18,9 @@ does not mean a release tag has been published or deployment approved.
 - Registration enables self-protection; `--self-enforce=false` is rejected.
   Registration, rotation and protection changes normally activate at H+1, where
   H is the successful execution height. Recovery uses its separate delay.
-- Registration and transactions requiring a PQC extension require DIRECT mode
-  for every signer. The SDK's Amino-only Ledger backend cannot register.
+- Registration, recovery and transactions carrying a PQC extension require DIRECT
+  mode for every signer. Recovery requires the classical account key and the registered
+  recovery key, including when self-protection is off. The SDK's Amino-only Ledger backend cannot register.
   Ordinary unprotected Amino transactions are unaffected.
 - Each lifecycle operation must be the only top-level message. Authz, governance,
   group, contracts and ICA cannot execute these operations indirectly.
@@ -116,10 +115,9 @@ dorad query pqcauth keys "$OWNER" --node "$RPC" --output json
 ```
 
 `account` returns policy-not-found before first enrollment. After enrollment it
-shows effective/pending policy and the active signing key, **not** the next unused
-key ID. Immediately after first enrollment the next ID is 3. For later operations,
-track allocated IDs across both roles, including cancelled recoveries; do not
-assume `current_signing_key_id + 1` or infer the counter from compacted history.
+returns the effective and pending policy, active signing key and `next_key_id`.
+Use that counter for new keys of either role. It includes IDs allocated by
+recoveries that were later cancelled.
 `dorad query pqcauth key OWNER KEY_ID --node "$RPC"` reads one retained record. For only the PQC
 cryptographic gas component (not total gas), use
 `dorad query pqcauth estimate-verification-gas --signatures 1 --proofs 0 --node "$RPC"`.
@@ -189,7 +187,7 @@ dorad tx pqcauth register-key 1 \
   --keyring-backend file --gas auto --gas-adjustment 1.5 --gas-prices "$GAS_PRICE"
 ```
 
-After registration, `dorad query pqcauth account ADDRESS` returns `next_key_id`, including IDs consumed by cancelled recoveries. For an offline bundle, the online CLI reads the account sequence and PQC policy at one committed height. Broadcasting the signed bundle checks the current state again.
+For an offline bundle, the online CLI reads the account sequence and PQC policy at one committed height. Broadcasting the signed bundle checks the current state again.
 
 The CLI prints both raw public-key SHA-256 fingerprints to stderr on a successful
 preflight. Each optional expected fingerprint is checked before preparing or
@@ -380,10 +378,9 @@ Check `resulting_params` and query active/pending parameters after execution.
 - The app uses SDK proposal handlers and an enabled block gas meter. NoOp
   ProcessProposal is not full transaction authentication. Gas/byte limits do not
   guarantee fairness or bound all RPC/P2P work; capacity needs target-network tests.
-- Supported production upgrade input is v1.0.1 after the required v1.0.0 archive
-  transition. Initialization does not scan/revoke accounts or delegations. Reserved
-  protobuf fields do not migrate old experimental PQC databases. Final-artifact
-  snapshot, testnet/IBC and release acceptance are separate from unit tests.
+- Upgrade from `v1.1.1` at the height approved for the `v1.2.0` software upgrade
+  plan. Testnet and mainnet schedule their heights independently. Existing
+  account policies, keys and pending recoveries carry forward.
 - Raw-key compatibility: offline commands accept a file argument with
   `--legacy-key-file`; online commands use `--pqc-private-key-file` or
   `--recovery-private-key-file` instead of keyring flags. Files contain expanded

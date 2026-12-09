@@ -241,3 +241,28 @@ func TestGenesisValidatesRecoveryV2PendingAndCancelledStates(t *testing.T) {
 	cancelled.Policies[0].ClearPendingChange()
 	require.NoError(t, ValidateGenesis(cancelled))
 }
+
+func TestGenesisRecordsRequireTheirOwnPolicy(t *testing.T) {
+	valid := validGenesisForTest(t)
+	other := sdk.AccAddress(bytes.Repeat([]byte{0x92}, 20)).String()
+	key := valid.Keys[0]
+	key.Owner = other
+	history := AccountKeyHistory{Owner: other, Role: KeyRole_KEY_ROLE_SIGNING, CompactedCount: 1, LastCompactedKeyId: 1, Accumulator: make([]byte, KeyHistoryAccumulatorSize)}
+	sequence := AccountKeySequence{Owner: other, NextKeyId: 2}
+	for _, tc := range []struct {
+		name string
+		add  func(*GenesisState)
+	}{
+		{"key", func(g *GenesisState) { g.Keys = append(g.Keys, key) }},
+		{"history", func(g *GenesisState) { g.KeyHistories = append(g.KeyHistories, history) }},
+		{"sequence", func(g *GenesisState) { g.KeySequences = append(g.KeySequences, sequence) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := validGenesisForTest(t)
+			tc.add(&g)
+			require.ErrorIs(t, ValidateGenesis(g), ErrInconsistentState)
+		})
+	}
+	valid.KeySequences = nil
+	require.NoError(t, ValidateGenesis(valid))
+}

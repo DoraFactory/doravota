@@ -129,3 +129,21 @@ func auditIssueCodes(report types.StateAuditReport) map[string]bool {
 	}
 	return codes
 }
+
+func TestAuditRequiresValidPersistedParams(t *testing.T) {
+	k, ctx := setupKeeper(t, 10)
+	seedAuditableState(t, k, ctx)
+	store := ctx.KVStore(k.storeKey)
+	require.NoError(t, k.ValidateStoredParams(ctx))
+	store.Delete(types.ParamsKey)
+	require.Error(t, k.ValidateStoredParams(ctx))
+	require.Contains(t, auditIssueCodes(k.AuditState(ctx, 100)), "missing_params")
+
+	params := types.DefaultParams()
+	params.NetworkId = nil
+	raw, err := k.cdc.Marshal(&params)
+	require.NoError(t, err)
+	store.Set(types.ParamsKey, raw)
+	require.Error(t, k.ValidateStoredParams(ctx))
+	require.False(t, k.AuditState(ctx, 100).Consistent)
+}

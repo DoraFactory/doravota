@@ -88,6 +88,21 @@ jobs:
           set -euo pipefail
           docker build --platform "linux/${ARCH}" --build-arg GIT_VERSION="$(cat VERSION)" --build-arg COMMIT_SHA="$GITHUB_SHA" --build-arg ALLOW_PRERELEASE="$ALLOW_PRERELEASE" -t bridge-ci .
           test "$(docker run --rm --platform "linux/${ARCH}" bridge-ci version)" = "$(cat VERSION)"
+      - name: Check out the v1.1.1 predecessor for the scheduled upgrade rehearsal
+        if: matrix.arch == 'amd64'
+        uses: actions/checkout@v4
+        with:
+          ref: aaab185c7797b17b2604515e7a79e160f1d446cd
+          path: build/predecessor
+          persist-credentials: false
+      - name: Build the v1.1.1 rehearsal binary
+        if: matrix.arch == 'amd64'
+        working-directory: build/predecessor
+        run: |
+          test "$(cat VERSION)" = v1.1.1
+          GO_VERSION=$(awk '$1 == "go" { print $2 }' go.mod)
+          docker run --rm --platform linux/amd64 -v "$PWD:/src" -w /src "golang:${GO_VERSION}-alpine" \
+            sh -ec 'CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/cosmos/cosmos-sdk/version.Version=v1.1.1" -o dorad ./cmd/dorad'
       - name: Rehearse PQC lifecycle with the packaged binary
         id: pqc_lifecycle
         if: ${{ hashFiles('scripts/rehearse-pqcauth-lifecycle.py') != '' }}
@@ -97,7 +112,11 @@ jobs:
           set -euo pipefail
           mkdir -p build/rehearsal-bin
           tar -xzf "release/dorad-$(cat VERSION)-linux-${ARCH}.tar.gz" -C build/rehearsal-bin
-          python3 scripts/rehearse-pqcauth-lifecycle.py \
+          upgrade_args=()
+          if [[ "$ARCH" == amd64 ]]; then
+            upgrade_args+=(--upgrade-from build/predecessor/dorad)
+          fi
+          python3 scripts/rehearse-pqcauth-lifecycle.py "${upgrade_args[@]}" \
             --binary "build/rehearsal-bin/dorad-$(cat VERSION)-linux-${ARCH}" \
             --work-dir build/pqcauth-rehearsal --rounds 4
       - uses: actions/setup-go@v5
@@ -146,7 +165,7 @@ jobs:
           GO_VERSION=$(awk '$1 == "go" { print $2 }' go.mod)
           docker run --rm --network none --cpus 3 --memory 7g -e GOMAXPROCS=2 \
             -e OLD_DORAD=/src/build/upgrade-binaries/v100 -e NEW_DORAD=/src/build/upgrade-binaries/v101 \
-            -e PQC_DORAD="/src/build/rehearsal-bin/dorad-$(cat VERSION)-linux-amd64" \
+            -e PQC_DORAD=/src/build/predecessor/dorad \
             -e REHEARSAL_DIR=/src/build/pqcauth-sequential \
             -v "$PWD:/src" -w /src "golang:${GO_VERSION}-bookworm" \
             python3 scripts/rehearse-pqcauth-from-v101.py

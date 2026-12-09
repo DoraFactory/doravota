@@ -20,6 +20,9 @@ const (
 
 const MaxContextSize = 255
 
+// MaxSignatureSize bounds detached signatures across supported algorithms.
+const MaxSignatureSize = cmtmldsa65.SignatureSize
+
 var (
 	ErrUnsupportedAlgorithm = errors.New("unsupported PQC signature algorithm")
 	ErrInvalidPublicKey     = errors.New("invalid PQC public key")

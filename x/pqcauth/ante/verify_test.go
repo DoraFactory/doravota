@@ -782,6 +782,22 @@ func TestRecoverySimulationChargesProofsWithoutSubstitutedTransactionSignature(t
 		NewSigningPublicKey:         newPublicKey,
 		NewSigningKeyProof:          make([]byte, signatureSize),
 	}
+	t.Run("registered recovery key determines exact signature length", func(t *testing.T) {
+		short := *message
+		short.RecoverySignature = make([]byte, signatureSize-1)
+		require.NoError(t, short.ValidateBasic())
+		tx := extensionOptionsTxStub{messages: []sdk.Msg{&short}}
+		decorator := NewVerifyPQCDecorator(moduleKeeper, accountKeeper)
+		for _, mode := range []struct{ simulate, recheck bool }{{}, {simulate: true}, {recheck: true}} {
+			err := decorator.validateLifecycleProofs(ctx.WithIsReCheckTx(mode.recheck), tx, moduleKeeper.GetParams(ctx), mode.simulate)
+			require.ErrorIs(t, err, types.ErrInvalidKeyProof)
+			require.ErrorContains(t, err, "recovery signature length")
+		}
+		short.RecoverySignature = nil
+		require.ErrorIs(t, short.ValidateBasic(), types.ErrInvalidKeyProof)
+		short.RecoverySignature = make([]byte, pqccrypto.MaxSignatureSize+1)
+		require.ErrorIs(t, short.ValidateBasic(), types.ErrInvalidKeyProof)
+	})
 	builder := txConfig.NewTxBuilder()
 	require.NoError(t, builder.SetMsgs(message))
 	builder.SetGasLimit(1_000_000)

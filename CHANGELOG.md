@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## [v1.2.0]
+
+Coordinated PQCAuth validation upgrade from v1.1.1. Testnet and mainnet use the same plan name, `v1.2.0`, with an independently scheduled height on each network. Stage the binary under `cosmovisor/upgrades/v1.2.0/bin/dorad` and switch at the approved height.
+
+- Require at least one signer in a PQCAuth transaction extension.
+- Validate the canonical protobuf Any wrapper and bounded signer list before decoding the extension. Ordinary transfers retain the SDK transaction decoder.
+- Validate recovery signatures against the registered recovery key. The CLI uses that key's algorithm when estimating gas and preparing recovery transactions.
+- Require DIRECT mode for recovery, including accounts with self-protection disabled. Verify the activation marker in the upgrade block.
+- Genesis import requires an account policy for every PQC key, history and sequence. Older exports can still omit key sequences.
+- Activation requires valid persisted PQCAuth parameters. The state audit reports missing parameters.
+- The register-key CLI exits with an error on cancellation or synchronous broadcast rejection and prints the node response when available.
+- Existing keys, policies and pending recoveries carry forward without a data migration.
+
 ## [v1.1.1]
 
 Maintenance patch for v1.1.0.

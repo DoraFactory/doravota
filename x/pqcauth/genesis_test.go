@@ -212,6 +212,56 @@ func TestInitGenesisImportsStateAndDerivesMissingSequence(t *testing.T) {
 	require.Equal(t, genesis.KeyHistories, exported.KeyHistories)
 }
 
+func pendingRegistrationGenesis(t *testing.T, owner sdk.AccAddress, height uint64) types.GenesisState {
+	t.Helper()
+	g := *types.DefaultGenesisState()
+	for i, role := range []types.KeyRole{types.KeyRole_KEY_ROLE_SIGNING, types.KeyRole_KEY_ROLE_RECOVERY} {
+		pub, _, err := pqccrypto.GenerateMLDSA65Key(nil)
+		require.NoError(t, err)
+		g.Keys = append(g.Keys, types.PQCKeyRecord{Owner: owner.String(), KeyId: uint64(i + 1),
+			Algorithm: types.Algorithm_ALGORITHM_ML_DSA_65, PublicKey: pub, Role: role, Status: types.KeyStatus_KEY_STATUS_LIVE,
+			CreatedHeight: height, EffectiveHeight: height + 1})
+	}
+	g.Policies = []types.AccountPolicy{{Owner: owner.String(), PendingSigningKeyId: 1, PendingRecoveryKeyId: 2,
+		PendingSelfEnforced: true, PendingPolicyVersion: 1, PendingCreatedHeight: height, PendingEffectiveHeight: height + 1,
+		PendingChangeKind: types.PolicyChangeKind_POLICY_CHANGE_KIND_REGISTRATION}}
+	return g
+}
+
+func TestPendingRegistrationAndRecoveryGenesisRoundTrip(t *testing.T) {
+	owner := sdk.AccAddress(bytes.Repeat([]byte{0x76}, 20))
+	for _, state := range []string{"registration", "recovery"} {
+		t.Run(state, func(t *testing.T) {
+			const height = 100
+			ctx, k := setupGenesisTest(t, height)
+			genesis := pendingRegistrationGenesis(t, owner, height)
+			if state == "recovery" {
+				genesis = pendingRegistrationGenesis(t, owner, height-2)
+				active := genesis.Policies[0].Effective(height)
+				pub, _, err := pqccrypto.GenerateMLDSA65Key(nil)
+				require.NoError(t, err)
+				effective := uint64(height) + genesis.Params.EffectiveRecoveryDelayBlocks()
+				key := genesis.Keys[0]
+				key.KeyId, key.PublicKey, key.CreatedHeight, key.EffectiveHeight = 3, pub, height, effective
+				genesis.Keys[0].InactiveFromHeight = effective
+				genesis.Keys = append(genesis.Keys, key)
+				active.PendingSigningKeyId, active.PendingPolicyVersion = 3, 2
+				active.PendingSelfEnforced = true
+				active.PendingEffectiveHeight, active.PendingCreatedHeight = effective, height
+				active.PendingChangeKind = types.PolicyChangeKind_POLICY_CHANGE_KIND_RECOVER_SIGNING
+				genesis.Policies[0] = active
+			}
+			InitGenesis(ctx, k, genesis)
+			exported := ExportGenesis(ctx, k)
+			require.Equal(t, genesis.Policies, exported.Policies)
+			require.Equal(t, genesis.Keys, exported.Keys)
+			dest, restored := setupGenesisTest(t, height)
+			InitGenesis(dest, restored, *exported)
+			require.Equal(t, exported, ExportGenesis(dest, restored))
+		})
+	}
+}
+
 func TestInitGenesisRejectsNativeMLDSAOwner(t *testing.T) {
 	privateKey, err := mldsa65.GenPrivKey()
 	require.NoError(t, err)
@@ -226,13 +276,7 @@ func TestInitGenesisRejectsNativeMLDSAOwner(t *testing.T) {
 	var recovered any
 	func() {
 		defer func() { recovered = recover() }()
-		InitGenesis(ctx, moduleKeeper, types.GenesisState{
-			Params: types.DefaultParams(),
-			KeySequences: []types.AccountKeySequence{{
-				Owner:     owner.String(),
-				NextKeyId: 1,
-			}},
-		})
+		InitGenesis(ctx, moduleKeeper, pendingRegistrationGenesis(t, owner, 1))
 	}()
 	require.ErrorIs(t, recovered.(error), types.ErrIneligibleAccount)
 }

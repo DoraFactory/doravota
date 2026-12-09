@@ -188,22 +188,23 @@ func ExtractExtension(
 		}
 	}
 
-	var encoded []byte
+	var pqcOption *codectypes.Any
 	for index, option := range extensionTx.GetExtensionOptions() {
 		if option == nil || option.TypeUrl != types.ExtensionPQCAuthTypeURL {
 			continue
 		}
-		if encoded != nil {
+		if pqcOption != nil {
 			return nil, false, errorsmod.Wrap(types.ErrInvalidExtension, "duplicate pqcauth extension")
 		}
 		if index != len(extensionTx.GetExtensionOptions())-1 {
 			return nil, false, errorsmod.Wrap(types.ErrInvalidExtension, "pqcauth extension must be last")
 		}
-		encoded = option.Value
+		pqcOption = option
 	}
-	if encoded == nil {
+	if pqcOption == nil {
 		return nil, false, nil
 	}
+	encoded := pqcOption.Value
 	if err := preflightPQCExtension(encoded, types.MaxPQCAuthBytes, types.MaxPQCSigners); err != nil {
 		return nil, false, err
 	}

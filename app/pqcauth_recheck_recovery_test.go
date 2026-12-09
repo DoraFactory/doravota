@@ -105,3 +105,40 @@ func TestPQCAuthRecheckEvictsStaleRecoveryDuringPendingPolicy(t *testing.T) {
 	require.Equal(t, policyBefore, policyAfter)
 	t.Logf("state unchanged after failed execution: balance, sequence and policy identical")
 }
+
+func TestPQCAuthRecoveryRequiresDirectWithProtectionOff(t *testing.T) {
+	p := pqctypes.DefaultParams()
+	p.EnforcementMode = pqctypes.EnforcementMode_ENFORCEMENT_MODE_OPTIONAL
+	c := newPQCChain(t, p)
+	factor, recovery, next := reviewEnrollWithRecovery(t, c)
+	owner := sdk.AccAddress(c.key.PubKey().Address())
+	off := &pqctypes.MsgSetProtection{Owner: owner.String(), Enabled: false}
+	result := c.block(t, c.tx(t, c.key, factor, off))
+	require.Zero(t, result.Code, result.Log)
+	c.block(t, nil)
+	ctx := c.app.NewContext(true).WithBlockHeight(c.height + 1)
+	policy, found := c.app.PQCAuthKeeper.GetEffectiveAccountPolicy(ctx, owner)
+	require.True(t, found)
+	require.False(t, policy.SelfEnforced)
+	seq := c.app.AccountKeeper.GetAccount(ctx, owner).GetSequence()
+	pub, proof := reviewProof(t, c, next, 3, pqctypes.KeyRole_KEY_ROLE_SIGNING, pqctypes.PurposeRecoverSigning, policy.PolicyVersion, pqctypes.RecoveryKeyProofContext)
+	msg := &pqctypes.MsgRecoverKey{
+		Owner: owner.String(), RecoveryKeyId: 2, ExpectedNewSigningKeyId: 3,
+		ExpectedRecoveryDelayBlocks: p.RecoveryDelayBlocks, NewSigningAlgorithm: pqctypes.Algorithm_ALGORITHM_ML_DSA_65,
+		NewSigningPublicKey: pub, NewSigningKeyProof: proof,
+	}
+	direct := recoverTxAtSequenceForRecheck(t, c, msg, recovery, seq)
+	legacy := auditResign(t, c, c.key, direct, 3_000_000, seq, signing.SignMode_SIGN_MODE_LEGACY_AMINO_JSON)
+	check, err := c.app.CheckTx(&abci.RequestCheckTx{Tx: legacy})
+	require.NoError(t, err)
+	require.NotZero(t, check.Code)
+	require.Contains(t, check.Log, "must use SIGN_MODE_DIRECT")
+	rejected := c.block(t, legacy)
+	require.NotZero(t, rejected.Code)
+	require.Contains(t, rejected.Log, "must use SIGN_MODE_DIRECT")
+	accepted := c.block(t, direct)
+	require.Zero(t, accepted.Code, accepted.Log)
+	after, found := c.app.PQCAuthKeeper.GetAccountPolicy(c.app.NewContext(true), owner)
+	require.True(t, found)
+	require.EqualValues(t, 3, after.PendingSigningKeyId)
+}

@@ -7,7 +7,6 @@ import (
 
 	"github.com/cosmos/cosmos-sdk/client"
 	"github.com/cosmos/cosmos-sdk/client/flags"
-	sdktx "github.com/cosmos/cosmos-sdk/client/tx"
 	"github.com/spf13/cobra"
 
 	pqcclient "github.com/DoraFactory/doravota/x/pqcauth/client"
@@ -100,7 +99,7 @@ func registerKeyCommand() *cobra.Command {
 				RecoveryPublicKey:    recoveryPublicKey,
 				RecoveryKeyProof:     recoveryProof,
 			}
-			return sdktx.GenerateOrBroadcastTxCLI(clientCtx, command.Flags(), message)
+			return generateOrBroadcastRegistration(command, clientCtx, message)
 		},
 	}
 	command.Flags().String("expect-signing-key-sha256", "", "expected signing public key SHA-256 from a trusted device")

@@ -18,12 +18,23 @@ func ValidateGenesis(genesis GenesisState) error {
 		return err
 	}
 
+	// A key, history or sequence without its policy cannot represent a registered account.
+	policies := make(map[string]struct{}, len(genesis.Policies))
+	for _, policy := range genesis.Policies {
+		if _, duplicate := policies[policy.Owner]; duplicate {
+			return fmt.Errorf("%w: duplicate policy for %s", ErrInvalidKey, policy.Owner)
+		}
+		policies[policy.Owner] = struct{}{}
+	}
 	keys := make(map[string]PQCKeyRecord, len(genesis.Keys))
 	maxKnownKeyID := make(map[string]uint64)
 	for _, key := range genesis.Keys {
 		owner, err := canonicalAddress(key.Owner)
 		if err != nil {
 			return fmt.Errorf("invalid key owner: %w", err)
+		}
+		if _, found := policies[owner.String()]; !found {
+			return fmt.Errorf("%w: missing account policy for %s", ErrInconsistentState, owner)
 		}
 		if key.KeyId == 0 || key.KeyId == math.MaxUint64 ||
 			!genesis.Params.IsAlgorithmAllowed(key.Algorithm) {
@@ -62,6 +73,9 @@ func ValidateGenesis(genesis GenesisState) error {
 		if err != nil {
 			return fmt.Errorf("invalid key history owner: %w", err)
 		}
+		if _, found := policies[owner.String()]; !found {
+			return fmt.Errorf("%w: missing account policy for %s", ErrInconsistentState, owner)
+		}
 		if history.Role != KeyRole_KEY_ROLE_SIGNING && history.Role != KeyRole_KEY_ROLE_RECOVERY {
 			return fmt.Errorf("%w: invalid key history role for %s", ErrInvalidKey, history.Owner)
 		}
@@ -96,16 +110,11 @@ func ValidateGenesis(genesis GenesisState) error {
 		}
 	}
 
-	policies := make(map[string]struct{}, len(genesis.Policies))
 	for _, policy := range genesis.Policies {
 		owner, err := canonicalAddress(policy.Owner)
 		if err != nil {
 			return fmt.Errorf("invalid policy owner: %w", err)
 		}
-		if _, duplicate := policies[owner.String()]; duplicate {
-			return fmt.Errorf("%w: duplicate policy for %s", ErrInvalidKey, policy.Owner)
-		}
-		policies[owner.String()] = struct{}{}
 		if policy.CurrentSigningKeyId == 0 && policy.PendingSigningKeyId == 0 {
 			return fmt.Errorf("%w: policy has no signing key", ErrInvalidKey)
 		}
@@ -201,6 +210,9 @@ func ValidateGenesis(genesis GenesisState) error {
 		owner, err := canonicalAddress(sequence.Owner)
 		if err != nil {
 			return fmt.Errorf("invalid key sequence owner: %w", err)
+		}
+		if _, found := policies[owner.String()]; !found {
+			return fmt.Errorf("%w: missing account policy for %s", ErrInconsistentState, owner)
 		}
 		if _, duplicate := sequences[owner.String()]; duplicate {
 			return fmt.Errorf("%w: duplicate key sequence for %s", ErrInvalidKey, sequence.Owner)

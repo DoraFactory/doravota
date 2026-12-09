@@ -165,17 +165,15 @@ func AuditGenesisState(
 			KeySequences: state.sequences,
 			KeyHistories: state.histories,
 		}
+		if len(state.policies) == 0 {
+			report.AddIssue(maxIssues, "missing_policy", owner, "state records exist without an account policy")
+			continue
+		}
 		if err := ValidateGenesis(snapshot); err != nil {
 			report.AddIssue(maxIssues, "invalid_owner_state", owner, err.Error())
 			continue
 		}
 		if !requireLiveSequences {
-			continue
-		}
-		if len(state.policies) != 1 {
-			if len(state.policies) == 0 {
-				report.AddIssue(maxIssues, "missing_policy", owner, "state records exist without an account policy")
-			}
 			continue
 		}
 		if len(state.sequences) != 1 {

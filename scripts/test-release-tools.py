@@ -36,6 +36,9 @@ class ReleaseToolsTest(unittest.TestCase):
 
     def test_rehearsal_listener_ports_avoid_ephemeral_range(self):
         ports = lifecycle.rehearsal_ports(lifecycle.DEFAULT_RPC_PORT, (32768, 60999))
+        self.assertEqual(lifecycle.rehearsal_ports(28657, registration_simulation=True), ports + [28658])
+        with self.assertRaises(ValueError):
+            lifecycle.rehearsal_ports(28657, (28658, 28658), registration_simulation=True)
         self.assertEqual(ports, [28656, 28657, 28756, 28757, 28856, 28857, 28956, 28957])
         # Old default and a base whose later validators enter the range fail.
         for base in (47757, 32600):

@@ -142,16 +142,9 @@ func (m MsgRecoverKey) ValidateBasic() error {
 	); err != nil {
 		return err
 	}
-	algorithm, err := CryptoAlgorithm(m.NewSigningAlgorithm)
-	if err != nil {
-		return err
-	}
-	_, signatureSize, err := pqccrypto.Sizes(algorithm)
-	if err != nil {
-		return err
-	}
-	if len(m.RecoverySignature) != signatureSize {
-		return errorsmod.Wrapf(ErrInvalidKeyProof, "recovery signature length %d, want %d", len(m.RecoverySignature), signatureSize)
+	// The exact size depends on the registered recovery key, which Ante reads from state.
+	if len(m.RecoverySignature) == 0 || len(m.RecoverySignature) > pqccrypto.MaxSignatureSize {
+		return errorsmod.Wrap(ErrInvalidKeyProof, "invalid recovery signature length")
 	}
 	return nil
 }
