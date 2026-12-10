@@ -32,7 +32,7 @@ func GetTxCmd() *cobra.Command {
 		RunE:                       client.ValidateCmd,
 	}
 	command.AddCommand(
-		factorKeyCommand(),
+		pqcKeyCommand(),
 		createKeyProofCommand(),
 		prepareBundleCommand(),
 		signBundleCommand(),

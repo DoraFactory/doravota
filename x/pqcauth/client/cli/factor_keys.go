@@ -130,10 +130,10 @@ func printFactor(cmd *cobra.Command, id factorIdentity) error {
 	}{id, pqcclient.PublicKeySHA256(id.Public)})
 }
 
-func factorKeyCommand() *cobra.Command {
-	root := &cobra.Command{Use: "factor-key", Short: "Manage encrypted PQCAuth signing and recovery keys"}
+func pqcKeyCommand() *cobra.Command {
+	root := &cobra.Command{Use: "pqc-key", Short: "Manage encrypted PQCAuth signing and recovery keys"}
 	generate := &cobra.Command{
-		Use: "generate [output-file] [owner] [signing|recovery]", Short: "Generate an independent encrypted factor key", Args: cobra.ExactArgs(3),
+		Use: "generate [output-file] [owner] [signing|recovery]", Short: "Generate an independent PQCAuth signing or recovery key for an existing owner address", Args: cobra.ExactArgs(3),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, err := factorBinding(cmd, args[1], args[2])
 			if err != nil {

@@ -412,7 +412,7 @@ class Rehearsal:
         password = os.urandom(24).hex() + "A1!\n"
         def new_slh_factor(name, role):
             path = self.root / (name + ".key")
-            public = json.loads(self.cli("tx", "pqcauth", "factor-key", "generate", path, owner, role,
+            public = json.loads(self.cli("tx", "pqcauth", "pqc-key", "generate", path, owner, role,
                                 "--algorithm", "SLH-DSA-SHA2-128s", "--network-id-base64", params["network_id"],
                                 "--chain-id", self.chain, stdin=password * 2))
             return path, public["public_key_sha256"]

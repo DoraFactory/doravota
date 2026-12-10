@@ -24,13 +24,13 @@ func TestFactorKeyCommands(t *testing.T) {
 	binding := []string{"--chain-id", "offline", "--network-id-base64", base64.StdEncoding.EncodeToString(network)}
 	run := func(stdin string, args ...string) ([]byte, error) {
 		t.Helper()
-		cmd := factorKeyCommand()
+		cmd := GetTxCmd()
 		cmd.SilenceUsage = true
 		cmd.SetIn(strings.NewReader(stdin))
 		var out bytes.Buffer
 		cmd.SetOut(&out)
 		cmd.SetErr(&bytes.Buffer{})
-		cmd.SetArgs(args)
+		cmd.SetArgs(append([]string{"pqc-key"}, args...))
 		err := cmd.Execute()
 		return out.Bytes(), err
 	}
@@ -233,7 +233,7 @@ func TestLegacySLHFactorMigration(t *testing.T) {
 	dir := t.TempDir()
 	path, restored := filepath.Join(dir, "old"), filepath.Join(dir, "restored")
 	require.NoError(t, os.WriteFile(path, legacy, 0600))
-	cmd := factorKeyCommand()
+	cmd := pqcKeyCommand()
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
 	cmd.SetIn(strings.NewReader(strings.Join([]string{legacyPassword, newPassword, newPassword, ""}, "\n")))
