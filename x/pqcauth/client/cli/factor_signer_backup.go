@@ -1,0 +1,199 @@
+package cli
+
+import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/pbkdf2"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	pqcclient "github.com/DoraFactory/doravota/x/pqcauth/client"
+	pqccrypto "github.com/DoraFactory/doravota/x/pqcauth/crypto"
+	"github.com/DoraFactory/doravota/x/pqcauth/types"
+)
+
+const signerBackupKDF = "PBKDF2-SHA256-600000"
+
+type signerBase64 []byte
+
+func (v *signerBase64) UnmarshalJSON(raw []byte) error {
+	var encoded string
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return err
+	}
+	decoded, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || base64.StdEncoding.EncodeToString(decoded) != encoded {
+		return errors.New("invalid base64 in Signer backup")
+	}
+	*v = decoded
+	return nil
+}
+
+type signerFactorBackup struct {
+	Version           int          `json:"v"`
+	Chain             string       `json:"chain_id"`
+	Network           string       `json:"network_id"`
+	Owner             string       `json:"owner"`
+	Role              string       `json:"role"`
+	PublicFingerprint string       `json:"public_key_sha256"`
+	KDF               string       `json:"kdf"`
+	Algorithm         int          `json:"algorithm"`
+	PeerFingerprint   *string      `json:"peer_sha256"`
+	Salt              signerBase64 `json:"salt"`
+	IV                signerBase64 `json:"iv"`
+	Ciphertext        signerBase64 `json:"ct"`
+}
+
+// Signer authenticates the UTF-8 bytes of JSON.stringify on this ordered array.
+// JSON.stringify leaves HTML characters and U+2028/U+2029 unescaped. Match
+// escaped backslash pairs first so a literal "\u2028" remains literal.
+func (b signerFactorBackup) aad() ([]byte, error) {
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	err := enc.Encode([]any{b.Version, b.Chain, b.Network, b.Owner, b.Role, b.PublicFingerprint, b.KDF, b.Algorithm, b.PeerFingerprint})
+	if err != nil {
+		return nil, err
+	}
+	unescape := strings.NewReplacer(`\\`, `\\`, `\u2028`, "\u2028", `\u2029`, "\u2029")
+	return []byte(unescape.Replace(strings.TrimSuffix(out.String(), "\n"))), nil
+}
+
+func signerFactorCipher(password string, salt []byte) (cipher.AEAD, error) {
+	key, err := pbkdf2.Key(sha256.New, password, salt, 600000, 32)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(key)
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+// Match Signer's new-password requirements when creating a portable backup.
+// Reading existing files always uses the password supplied for that file.
+func signerBackupPasswordOK(password string) bool {
+	length := utf8.RuneCountInString(password)
+	if !utf8.ValidString(password) || length < 15 || length > 128 ||
+		strings.TrimFunc(password, func(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' }) != password {
+		return false
+	}
+	var letter, digit, symbol bool
+	for _, r := range password {
+		switch {
+		case unicode.IsControl(r):
+			return false
+		case r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z':
+			letter = true
+		case r >= '0' && r <= '9':
+			digit = true
+		case r >= '!' && r <= '~':
+			symbol = true
+		}
+	}
+	return letter && digit && symbol
+}
+
+func sealSignerFactor(id factorIdentity, material []byte, password string, peer *string) ([]byte, error) {
+	if !signerBackupPasswordOK(password) {
+		return nil, errors.New("use a 15–128 character factor password with an English letter, digit and symbol, without control characters or surrounding whitespace")
+	}
+	b := signerFactorBackup{
+		Version: 7, Algorithm: int(types.Algorithm_ALGORITHM_SLH_DSA_SHA2_128S), KDF: signerBackupKDF,
+		Chain: id.ChainID, Network: base64.StdEncoding.EncodeToString(id.NetworkID),
+		Owner: id.Owner, Role: id.Role, PublicFingerprint: pqcclient.PublicKeySHA256(id.Public),
+		PeerFingerprint: peer, Salt: make([]byte, 16), IV: make([]byte, 12),
+	}
+	if _, err := rand.Read(b.Salt); err != nil {
+		return nil, err
+	}
+	if _, err := rand.Read(b.IV); err != nil {
+		return nil, err
+	}
+	aead, err := signerFactorCipher(password, b.Salt)
+	if err != nil {
+		return nil, err
+	}
+	aad, err := b.aad()
+	if err != nil {
+		return nil, err
+	}
+	b.Ciphertext = aead.Seal(nil, b.IV, material, aad)
+	return json.MarshalIndent(b, "", "  ")
+}
+
+func signerFingerprint(s string) bool {
+	if len(s) != sha256.Size*2 || strings.ToLower(s) != s {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+func openSignerFactor(fields map[string]json.RawMessage, password string) (*fileFactor, error) {
+	// Require an explicit peer_sha256, including for independent (null) factors.
+	// Exact field names also prevent Go's case-insensitive struct matching from
+	// interpreting the same JSON differently from a browser.
+	names := []string{"v", "chain_id", "network_id", "owner", "role", "public_key_sha256", "kdf", "algorithm", "peer_sha256", "salt", "iv", "ct"}
+	if len(fields) != len(names) {
+		return nil, errors.New("invalid Signer backup fields")
+	}
+	for _, name := range names {
+		if _, ok := fields[name]; !ok {
+			return nil, errors.New("invalid Signer backup fields")
+		}
+	}
+	// Decode the effective fields exactly as JSON.parse does (last occurrence wins).
+	data, err := json.Marshal(fields)
+	if err != nil {
+		return nil, err
+	}
+	var b signerFactorBackup
+	if json.Unmarshal(data, &b) != nil || b.Version != 7 || b.Algorithm != int(types.Algorithm_ALGORITHM_SLH_DSA_SHA2_128S) || b.KDF != signerBackupKDF {
+		return nil, errors.New("unsupported Signer backup version, algorithm or KDF")
+	}
+	network, err := base64.StdEncoding.Strict().DecodeString(b.Network)
+	if err != nil || base64.StdEncoding.EncodeToString(network) != b.Network {
+		return nil, errors.New("invalid Signer backup network ID")
+	}
+	id := factorIdentity{Format: factorFormat, AlgorithmName: slhName, ChainID: b.Chain, NetworkID: network, Owner: b.Owner, Role: b.Role}
+	if err := id.validateBinding(); err != nil {
+		return nil, err
+	}
+	if !signerFingerprint(b.PublicFingerprint) || b.PeerFingerprint != nil && (!signerFingerprint(*b.PeerFingerprint) || *b.PeerFingerprint == b.PublicFingerprint) {
+		return nil, errors.New("invalid Signer backup key fingerprint")
+	}
+	if len(b.Salt) != 16 || len(b.IV) != 12 || len(b.Ciphertext) != 48+16 {
+		return nil, errors.New("invalid encrypted Signer backup lengths")
+	}
+	aad, err := b.aad()
+	if err != nil {
+		return nil, err
+	}
+	aead, err := signerFactorCipher(password, b.Salt)
+	if err != nil {
+		return nil, err
+	}
+	material, err := aead.Open(nil, b.IV, b.Ciphertext, aad)
+	if err != nil {
+		return nil, errors.New("incorrect password or damaged factor file")
+	}
+	pub, priv, err := pqccrypto.GenerateKey(pqccrypto.AlgorithmSLHDSASHA2128s, bytes.NewReader(material))
+	if err != nil || pqcclient.PublicKeySHA256(pub) != b.PublicFingerprint {
+		clear(material)
+		clear(priv)
+		return nil, errors.New("factor key material does not match stored public key fingerprint")
+	}
+	id.Public = pub
+	return &fileFactor{identity: id, algorithm: types.Algorithm_ALGORITHM_SLH_DSA_SHA2_128S, material: material, private: priv, peerFingerprint: b.PeerFingerprint}, nil
+}

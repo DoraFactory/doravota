@@ -1,0 +1,14 @@
+{
+  "v": 7,
+  "chain_id": "fixture<&>\\u2028  ",
+  "network_id": "sZAof3+Dx52IAVehPTtokFyZvVNk+66j5O0w6xUn/qo=",
+  "owner": "cosmos1ghekyjucln7y67ntx7cf27m9dpuxxemn4c8g4r",
+  "role": "recovery",
+  "public_key_sha256": "9d5b69aa74c4939468bae5108568a4d0926f2532c96b0742eda0a7eff4c99c3e",
+  "kdf": "PBKDF2-SHA256-600000",
+  "algorithm": 2,
+  "peer_sha256": "efbe96ef307601341c694628268feb94f8ea3cc3171b2b27cc16074b9a58eb27",
+  "salt": "AAECAwQFBgcICQoLDA0ODw==",
+  "iv": "EBESExQVFhcYGRob",
+  "ct": "/XYNXeTXkQArop5O6boH+NzCa3X36siyQgmMU2TDapTeIPWSaFbWKFqSGnU+nB9TYRyHGaFv/RpnJRlDrGa2SA=="
+}

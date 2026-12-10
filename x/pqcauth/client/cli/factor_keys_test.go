@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -33,8 +34,8 @@ func TestFactorKeyCommands(t *testing.T) {
 		err := cmd.Execute()
 		return out.Bytes(), err
 	}
-	const password = "first test password\n"
-	const newPassword = "replacement test password\n"
+	const password = "first test password A1!\n"
+	const newPassword = "replacement test password A1!\n"
 	for _, name := range []string{mlName, slhName} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -96,9 +97,17 @@ func TestFactorKeyCommands(t *testing.T) {
 			require.NoError(t, err)
 			_, err = key.Sign(context.Background(), encoded, []byte(types.RegisterProofContext))
 			require.Error(t, err)
-			var record factorFile
+			var record map[string]any
 			require.NoError(t, json.Unmarshal(raw, &record))
-			record.Identity.Role = "recovery"
+			if name == slhName {
+				require.Equal(t, float64(7), record["v"])
+				require.Contains(t, record, "peer_sha256")
+				require.Nil(t, record["peer_sha256"])
+				record["role"] = "recovery"
+			} else {
+				require.NotContains(t, record, "v")
+				record["identity"].(map[string]any)["role"] = "recovery"
+			}
 			raw, err = json.Marshal(record)
 			require.NoError(t, err)
 			_, err = openFactor(raw, strings.TrimSpace(newPassword))
@@ -147,5 +156,106 @@ func TestFactorRecoveryAuthorization(t *testing.T) {
 			_, err = key.Sign(context.Background(), message, domain)
 			require.Error(t, err)
 		})
+	}
+}
+
+// This fixed Web Crypto fixture encrypts the 00..2f key material in the
+// independent noble SLH SignDoc vector. Its chain ID exercises JSON.stringify
+// escaping and its recovery record carries an authenticated signing peer.
+func TestWebCryptoSLHFactor(t *testing.T) {
+	const password = "Portable-test-key-7!"
+	raw, err := os.ReadFile("testdata/slh-signer-v7.json")
+	require.NoError(t, err)
+	key, err := openFactor(raw, password)
+	require.NoError(t, err)
+	defer key.close()
+	require.Equal(t, types.Algorithm_ALGORITHM_SLH_DSA_SHA2_128S, key.Algorithm())
+	require.Equal(t, "recovery", key.identity.Role)
+	require.NotNil(t, key.peerFingerprint)
+	expected := make([]byte, 48)
+	for i := range expected {
+		expected[i] = byte(i)
+	}
+	require.Equal(t, expected, key.material)
+	require.Equal(t, "202122232425262728292a2b2c2d2e2f990ce6298792b128846a8e4a3a68954c", hex.EncodeToString(key.identity.Public))
+
+	rekeyed, err := sealFactor(key.identity, key.material, password, key.peerFingerprint)
+	require.NoError(t, err)
+	reopened, err := openFactor(rekeyed, password)
+	require.NoError(t, err)
+	defer reopened.close()
+	require.Equal(t, key.peerFingerprint, reopened.peerFingerprint)
+	require.Equal(t, key.identity, reopened.identity)
+	require.NotEqual(t, raw, rekeyed)
+
+	for label, change := range map[string]func(map[string]any){
+		"missing peer":            func(m map[string]any) { delete(m, "peer_sha256") },
+		"changed peer":            func(m map[string]any) { m["peer_sha256"] = nil },
+		"changed role":            func(m map[string]any) { m["role"] = "signing" },
+		"changed chain":           func(m map[string]any) { m["chain_id"] = "other" },
+		"changed algorithm":       func(m map[string]any) { m["algorithm"] = 1 },
+		"wrong kdf":               func(m map[string]any) { m["kdf"] = "PBKDF2-SHA256-1" },
+		"wrong ciphertext length": func(m map[string]any) { m["ct"] = "AAAA" },
+		"non-string IV":           func(m map[string]any) { m["iv"] = make([]int, 12) },
+		"ambiguous name":          func(m map[string]any) { m["PEER_SHA256"] = nil },
+		"changed fingerprint":     func(m map[string]any) { m["public_key_sha256"] = strings.Repeat("a", 64) },
+	} {
+		t.Run(label, func(t *testing.T) {
+			var m map[string]any
+			require.NoError(t, json.Unmarshal(raw, &m))
+			change(m)
+			encoded, err := json.Marshal(m)
+			require.NoError(t, err)
+			_, err = openFactor(encoded, password)
+			require.Error(t, err)
+		})
+	}
+	// Even a valid tag must not certify a fingerprint unrelated to the seed.
+	wrongIdentity := key.identity
+	wrongIdentity.Public = bytes.Repeat([]byte{9}, len(key.identity.Public))
+	mismatch, err := sealFactor(wrongIdentity, key.material, password, key.peerFingerprint)
+	require.NoError(t, err)
+	_, err = openFactor(mismatch, password)
+	require.ErrorContains(t, err, "does not match stored public key")
+}
+
+func TestLegacySLHFactorMigration(t *testing.T) {
+	const legacyPassword = "old factor password"
+	const newPassword = "Replacement-test-7!"
+	id := factorIdentity{Format: factorFormat, AlgorithmName: slhName, Owner: sdk.AccAddress(bytes.Repeat([]byte{5}, 20)).String(), ChainID: "offline", NetworkID: types.NetworkIDForChain("offline"), Role: "recovery"}
+	material := bytes.Repeat([]byte{11}, 48)
+	pub, priv, err := pqccrypto.GenerateKey(pqccrypto.AlgorithmSLHDSASHA2128s, bytes.NewReader(material))
+	clear(priv)
+	require.NoError(t, err)
+	id.Public = pub
+	legacy, err := sealLegacyFactor(id, material, legacyPassword)
+	require.NoError(t, err)
+	dir := t.TempDir()
+	path, restored := filepath.Join(dir, "old"), filepath.Join(dir, "restored")
+	require.NoError(t, os.WriteFile(path, legacy, 0600))
+	cmd := factorKeyCommand()
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetIn(strings.NewReader(strings.Join([]string{legacyPassword, newPassword, newPassword, ""}, "\n")))
+	cmd.SetArgs([]string{"restore", path, restored, id.Owner, id.Role, "--expect-key-sha256", pqcclient.PublicKeySHA256(pub), "--chain-id", id.ChainID, "--network-id-base64", base64.StdEncoding.EncodeToString(id.NetworkID)})
+	require.NoError(t, cmd.Execute())
+	raw, err := os.ReadFile(restored)
+	require.NoError(t, err)
+	var file map[string]any
+	require.NoError(t, json.Unmarshal(raw, &file))
+	require.Equal(t, float64(7), file["v"])
+	require.Contains(t, file, "peer_sha256")
+	require.Nil(t, file["peer_sha256"])
+	factor, err := openFactor(raw, newPassword)
+	require.NoError(t, err)
+	defer factor.close()
+	require.Equal(t, id, factor.identity)
+	require.Equal(t, material, factor.material)
+}
+
+func TestSignerFactorNewPassword(t *testing.T) {
+	require.True(t, signerBackupPasswordOK("Portable-测试密钥-7!ab"))
+	for _, p := range []string{"shortA1!", "no symbols in this pass7", "No-digits-in-this-pass!", "123456789012345!", " padded-example-7!", "Portable-example-7!\n", strings.Repeat("x", 130) + "7!"} {
+		require.False(t, signerBackupPasswordOK(p))
 	}
 }

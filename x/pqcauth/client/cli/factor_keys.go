@@ -166,7 +166,7 @@ func factorKeyCommand() *cobra.Command {
 				return err
 			}
 			id.AlgorithmName, id.Public = algorithmName(algo), pub
-			data, err := sealFactor(id, material, pass)
+			data, err := sealFactor(id, material, pass, nil)
 			if err != nil {
 				return err
 			}
@@ -222,7 +222,7 @@ func factorKeyCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			data, err := sealFactor(id, key.material, pass)
+			data, err := sealFactor(id, key.material, pass, key.peerFingerprint)
 			if err != nil {
 				return err
 			}

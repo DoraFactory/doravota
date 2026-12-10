@@ -409,7 +409,7 @@ class Rehearsal:
         self.bundle("legacy-replacement-transfer", "factor1")
 
         # Synthetic key restricted to this rehearsal. Pass its password on stdin.
-        password = os.urandom(24).hex() + "\n"
+        password = os.urandom(24).hex() + "A1!\n"
         def new_slh_factor(name, role):
             path = self.root / (name + ".key")
             public = json.loads(self.cli("tx", "pqcauth", "factor-key", "generate", path, owner, role,

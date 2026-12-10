@@ -70,7 +70,22 @@ func factorCipher(password string, salt []byte) (cipher.AEAD, error) {
 	return chacha20poly1305.NewX(key)
 }
 
-func sealFactor(id factorIdentity, material []byte, password string) ([]byte, error) {
+func sealFactor(id factorIdentity, material []byte, password string, peer *string) ([]byte, error) {
+	algorithm, err := parseAlgorithm(id.AlgorithmName)
+	if err != nil {
+		return nil, err
+	}
+	switch algorithm {
+	case types.Algorithm_ALGORITHM_SLH_DSA_SHA2_128S:
+		return sealSignerFactor(id, material, password, peer)
+	case types.Algorithm_ALGORITHM_ML_DSA_65:
+		return sealLegacyFactor(id, material, password)
+	default:
+		return nil, types.ErrUnsupportedAlgorithm
+	}
+}
+
+func sealLegacyFactor(id factorIdentity, material []byte, password string) ([]byte, error) {
 	file := factorFile{Identity: id, Salt: make([]byte, 16), Nonce: make([]byte, chacha20poly1305.NonceSizeX)}
 	if _, err := rand.Read(file.Salt); err != nil {
 		return nil, err
@@ -94,6 +109,7 @@ type fileFactor struct {
 	identity          factorIdentity
 	algorithm         types.Algorithm
 	material, private []byte
+	peerFingerprint   *string
 }
 
 func (f *fileFactor) close() {
@@ -104,8 +120,15 @@ func (f *fileFactor) close() {
 }
 
 func openFactor(data []byte, password string) (*fileFactor, error) {
+	var header map[string]json.RawMessage
+	if len(data) > maxFactorFileBytes || json.Unmarshal(data, &header) != nil {
+		return nil, errors.New("invalid or unsupported encrypted factor file")
+	}
+	if _, ok := header["v"]; ok {
+		return openSignerFactor(header, password)
+	}
 	var file factorFile
-	if len(data) > maxFactorFileBytes || json.Unmarshal(data, &file) != nil || file.Identity.Format != factorFormat {
+	if json.Unmarshal(data, &file) != nil || file.Identity.Format != factorFormat {
 		return nil, errors.New("invalid or unsupported encrypted factor file")
 	}
 	id := file.Identity
