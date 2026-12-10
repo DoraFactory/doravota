@@ -251,7 +251,11 @@ func sealLegacyFactor(id factorIdentity, material []byte, password string) ([]by
 func TestLegacyFactorMigration(t *testing.T) {
 	for _, name := range []string{mlName, slhName} {
 		t.Run(name, func(t *testing.T) {
-			const legacyPassword = "old factor password"
+			legacyPassword := "old factor password"
+			if name == mlName {
+				// Existing files must unlock with their exact password, independent of creation policy.
+				legacyPassword = " old! "
+			}
 			const newPassword = "Replacement-test-7!"
 			id := factorIdentity{Format: factorFormat, AlgorithmName: name, Owner: sdk.AccAddress(bytes.Repeat([]byte{5}, 20)).String(), ChainID: "offline", NetworkID: types.NetworkIDForChain("offline"), Role: "recovery"}
 			algo, err := parseAlgorithm(name)
@@ -417,7 +421,7 @@ func TestPQCKeyPasswordAndPlaintextMigration(t *testing.T) {
 func TestPQCNewPasswordLineEndings(t *testing.T) {
 	const good = "Example phrase-测试4!"
 	for _, ending := range []string{"\n", "\r\n", ""} {
-		pass, err := readNewPassword("", bufio.NewReader(strings.NewReader(good+ending)))
+		pass, err := readFactorPassword("", bufio.NewReader(strings.NewReader(good+ending)))
 		require.NoError(t, err)
 		require.Equal(t, good, pass)
 	}

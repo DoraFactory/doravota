@@ -15,7 +15,6 @@ import (
 	pqccrypto "github.com/DoraFactory/doravota/x/pqcauth/crypto"
 	"github.com/DoraFactory/doravota/x/pqcauth/types"
 	"github.com/cosmos/cosmos-sdk/client/flags"
-	"github.com/cosmos/cosmos-sdk/client/input"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -89,9 +88,8 @@ func commandReader(cmd *cobra.Command) *bufio.Reader {
 	return buf
 }
 
-// Read new passwords verbatim. The SDK trims spaces on both Linux terminals
-// and pipes, which would change the password used to encrypt a portable key.
-func readNewPassword(prompt string, reader *bufio.Reader) (string, error) {
+// Preserve the password bytes used by portable backups on both terminals and pipes.
+func readFactorPassword(prompt string, reader *bufio.Reader) (string, error) {
 	fd := int(os.Stdin.Fd())
 	if term.IsTerminal(fd) {
 		fmt.Fprint(os.Stderr, prompt)
@@ -115,11 +113,11 @@ func readNewPassword(prompt string, reader *bufio.Reader) (string, error) {
 
 func newFactorPassword(cmd *cobra.Command) (string, error) {
 	r := commandReader(cmd)
-	pass, err := readNewPassword("New PQC key password: ", r)
+	pass, err := readFactorPassword("New PQC key password: ", r)
 	if err != nil {
 		return "", err
 	}
-	again, err := readNewPassword("Confirm PQC key password: ", r)
+	again, err := readFactorPassword("Confirm PQC key password: ", r)
 	if err != nil {
 		return "", err
 	}
@@ -155,10 +153,14 @@ func readFactor(cmd *cobra.Command, path string, allowPlaintext bool) (*fileFact
 		}
 		return key, data, nil
 	}
-	pass, err := input.GetPassword("PQC key password: ", commandReader(cmd))
+	pass, err := readFactorPassword("PQC key password: ", commandReader(cmd))
 	if err != nil {
 		clear(data)
 		return nil, nil, err
+	}
+	if pass == "" {
+		clear(data)
+		return nil, nil, errors.New("a PQC key password is required")
 	}
 	factor, err := openFactor(data, pass)
 	if err != nil {
