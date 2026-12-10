@@ -172,11 +172,12 @@ func openFactorSigner(cmd *cobra.Command, path string) (pqcclient.PQCSigner, fun
 	return key, key.close, nil
 }
 
-func printFactor(cmd *cobra.Command, id factorIdentity) error {
+func printFactor(cmd *cobra.Command, id factorIdentity, peer *string) error {
 	return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
 		factorIdentity
-		Fingerprint string `json:"public_key_sha256"`
-	}{id, pqcclient.PublicKeySHA256(id.Public)})
+		Fingerprint     string  `json:"public_key_sha256"`
+		PeerFingerprint *string `json:"peer_sha256,omitempty"`
+	}{id, pqcclient.PublicKeySHA256(id.Public), peer})
 }
 
 func encodeFactorOutput(cmd *cobra.Command, id factorIdentity, material []byte, peer *string, encrypt bool) ([]byte, error) {
@@ -235,7 +236,7 @@ func pqcKeyCommand() *cobra.Command {
 			if err := writeNewFileAtomic(args[0], data, 0600); err != nil {
 				return err
 			}
-			return printFactor(cmd, id)
+			return printFactor(cmd, id, nil)
 		},
 	}
 	generate.Flags().Bool("encrypt", true, "Password encryption is required for new PQC keys")
@@ -250,7 +251,7 @@ func pqcKeyCommand() *cobra.Command {
 				return err
 			}
 			defer key.close()
-			return printFactor(cmd, key.identity)
+			return printFactor(cmd, key.identity, key.peerFingerprint)
 		}}
 	backup := &cobra.Command{Use: "backup [file] [backup-file]", Short: "Verify the key and copy its backup file", Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -297,7 +298,7 @@ func pqcKeyCommand() *cobra.Command {
 			if err := writeNewFileAtomic(args[1], data, 0600); err != nil {
 				return err
 			}
-			return printFactor(cmd, id)
+			return printFactor(cmd, id, key.peerFingerprint)
 		}}
 	restore.Flags().Bool("encrypt", true, "Encrypt the restored key. Use --encrypt=false to export plaintext after unlocking an encrypted key")
 	addBindingFlags(restore)

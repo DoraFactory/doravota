@@ -239,4 +239,4 @@ jobs:
         with:
           name: pqcauth-hybrid-${{ matrix.algorithm }}
           path: build/capacity-${{ matrix.algorithm }}/evidence/
-          if-no-files-found: warn
+          if-no-files-found: error

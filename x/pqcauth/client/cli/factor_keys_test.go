@@ -170,6 +170,17 @@ func TestWebCryptoSLHFactor(t *testing.T) {
 	require.Equal(t, types.Algorithm_ALGORITHM_SLH_DSA_SHA2_128S, key.Algorithm())
 	require.Equal(t, "recovery", key.identity.Role)
 	require.NotNil(t, key.peerFingerprint)
+	cmd := pqcKeyCommand()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetIn(strings.NewReader(password + "\n"))
+	cmd.SetArgs([]string{"show", "testdata/slh-signer-v7.json"})
+	require.NoError(t, cmd.Execute())
+	var displayed struct {
+		Peer string `json:"peer_sha256"`
+	}
+	require.NoError(t, json.Unmarshal(out.Bytes(), &displayed))
+	require.Equal(t, *key.peerFingerprint, displayed.Peer)
 	expected := make([]byte, 48)
 	for i := range expected {
 		expected[i] = byte(i)
