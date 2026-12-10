@@ -89,11 +89,16 @@ func commandReader(cmd *cobra.Command) *bufio.Reader {
 	return buf
 }
 
-// Keep the SDK's hidden terminal prompt. Its pipe reader trims whitespace,
-// so read new passwords from pipes verbatim, removing only the line ending.
+// Read new passwords verbatim. The SDK trims spaces on both Linux terminals
+// and pipes, which would change the password used to encrypt a portable key.
 func readNewPassword(prompt string, reader *bufio.Reader) (string, error) {
-	if term.IsTerminal(int(os.Stdin.Fd())) {
-		return input.GetPassword(prompt, reader)
+	fd := int(os.Stdin.Fd())
+	if term.IsTerminal(fd) {
+		fmt.Fprint(os.Stderr, prompt)
+		password, err := term.ReadPassword(fd)
+		fmt.Fprintln(os.Stderr)
+		defer clear(password)
+		return string(password), err
 	}
 	line, err := reader.ReadSlice('\n')
 	if errors.Is(err, bufio.ErrBufferFull) {
