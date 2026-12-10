@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 
 	pqcclient "github.com/DoraFactory/doravota/x/pqcauth/client"
@@ -15,6 +17,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/client/flags"
 	"github.com/cosmos/cosmos-sdk/client/input"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 const mlName = "ML-DSA-65"
@@ -86,13 +89,32 @@ func commandReader(cmd *cobra.Command) *bufio.Reader {
 	return buf
 }
 
+// Keep the SDK's hidden terminal prompt. Its pipe reader trims whitespace,
+// so read new passwords from pipes verbatim, removing only the line ending.
+func readNewPassword(prompt string, reader *bufio.Reader) (string, error) {
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		return input.GetPassword(prompt, reader)
+	}
+	line, err := reader.ReadSlice('\n')
+	if errors.Is(err, bufio.ErrBufferFull) {
+		return "", errors.New("PQC key password line is too long")
+	}
+	if err != nil && !(errors.Is(err, io.EOF) && len(line) > 0) {
+		return "", err
+	}
+	if bytes.HasSuffix(line, []byte("\n")) {
+		line = bytes.TrimSuffix(line[:len(line)-1], []byte("\r"))
+	}
+	return string(line), nil
+}
+
 func newFactorPassword(cmd *cobra.Command) (string, error) {
 	r := commandReader(cmd)
-	pass, err := input.GetPassword("New PQC key password: ", r)
+	pass, err := readNewPassword("New PQC key password: ", r)
 	if err != nil {
 		return "", err
 	}
-	again, err := input.GetPassword("Confirm PQC key password: ", r)
+	again, err := readNewPassword("Confirm PQC key password: ", r)
 	if err != nil {
 		return "", err
 	}
@@ -267,19 +289,7 @@ func pqcKeyCommand() *cobra.Command {
 			if !encrypt && key.plaintext {
 				return errors.New("plaintext export requires an encrypted source key")
 			}
-			var data []byte
-			if key.legacyML && !cmd.Flags().Changed("encrypt") {
-				pass, err := newFactorPassword(cmd)
-				if err != nil {
-					return err
-				}
-				data, err = sealLegacyFactor(id, key.material, pass)
-				if err != nil {
-					return err
-				}
-			} else {
-				data, err = encodeFactorOutput(cmd, id, key.material, key.peerFingerprint, encrypt)
-			}
+			data, err := encodeFactorOutput(cmd, id, key.material, key.peerFingerprint, encrypt)
 			defer clear(data)
 			if err != nil {
 				return err

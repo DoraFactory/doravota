@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"golang.org/x/crypto/chacha20poly1305"
 	"os"
 	"path/filepath"
 	"strings"
@@ -214,38 +217,71 @@ func TestWebCryptoSLHFactor(t *testing.T) {
 	require.ErrorContains(t, err, "does not match stored public key")
 }
 
-func TestLegacySLHFactorMigration(t *testing.T) {
-	const legacyPassword = "old factor password"
-	const newPassword = "Replacement-test-7!"
-	id := factorIdentity{Format: factorFormat, AlgorithmName: slhName, Owner: sdk.AccAddress(bytes.Repeat([]byte{5}, 20)).String(), ChainID: "offline", NetworkID: types.NetworkIDForChain("offline"), Role: "recovery"}
-	material := bytes.Repeat([]byte{11}, 48)
-	pub, priv, err := pqccrypto.GenerateKey(pqccrypto.AlgorithmSLHDSASHA2128s, bytes.NewReader(material))
-	clear(priv)
-	require.NoError(t, err)
-	id.Public = pub
-	legacy, err := sealLegacyFactor(id, material, legacyPassword)
-	require.NoError(t, err)
-	dir := t.TempDir()
-	path, restored := filepath.Join(dir, "old"), filepath.Join(dir, "restored")
-	require.NoError(t, os.WriteFile(path, legacy, 0600))
-	cmd := pqcKeyCommand()
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetErr(&bytes.Buffer{})
-	cmd.SetIn(strings.NewReader(strings.Join([]string{legacyPassword, newPassword, newPassword, ""}, "\n")))
-	cmd.SetArgs([]string{"restore", path, restored, id.Owner, id.Role, "--expect-key-sha256", pqcclient.PublicKeySHA256(pub), "--chain-id", id.ChainID, "--network-id-base64", base64.StdEncoding.EncodeToString(id.NetworkID)})
-	require.NoError(t, cmd.Execute())
-	raw, err := os.ReadFile(restored)
-	require.NoError(t, err)
-	var file map[string]any
-	require.NoError(t, json.Unmarshal(raw, &file))
-	require.Equal(t, float64(7), file["v"])
-	require.Contains(t, file, "peer_sha256")
-	require.Nil(t, file["peer_sha256"])
-	factor, err := openFactor(raw, newPassword)
-	require.NoError(t, err)
-	defer factor.close()
-	require.Equal(t, id, factor.identity)
-	require.Equal(t, material, factor.material)
+func sealLegacyFactor(id factorIdentity, material []byte, password string) ([]byte, error) {
+	file := factorFile{Identity: id, Salt: make([]byte, 16), Nonce: make([]byte, chacha20poly1305.NonceSizeX)}
+	if _, err := rand.Read(file.Salt); err != nil {
+		return nil, err
+	}
+	if _, err := rand.Read(file.Nonce); err != nil {
+		return nil, err
+	}
+	aead, err := factorCipher(password, file.Salt)
+	if err != nil {
+		return nil, err
+	}
+	aad, err := json.Marshal(id)
+	if err != nil {
+		return nil, err
+	}
+	file.Ciphertext = aead.Seal(nil, file.Nonce, material, aad)
+	return json.MarshalIndent(file, "", "  ")
+}
+
+func TestLegacyFactorMigration(t *testing.T) {
+	for _, name := range []string{mlName, slhName} {
+		t.Run(name, func(t *testing.T) {
+			const legacyPassword = "old factor password"
+			const newPassword = "Replacement-test-7!"
+			id := factorIdentity{Format: factorFormat, AlgorithmName: name, Owner: sdk.AccAddress(bytes.Repeat([]byte{5}, 20)).String(), ChainID: "offline", NetworkID: types.NetworkIDForChain("offline"), Role: "recovery"}
+			algo, err := parseAlgorithm(name)
+			require.NoError(t, err)
+			size, err := keyMaterialSize(algo)
+			require.NoError(t, err)
+			ca, err := types.CryptoAlgorithm(algo)
+			require.NoError(t, err)
+			material := bytes.Repeat([]byte{11}, size)
+			pub, priv, err := pqccrypto.GenerateKey(ca, bytes.NewReader(material))
+			clear(priv)
+			require.NoError(t, err)
+			id.Public = pub
+			legacy, err := sealLegacyFactor(id, material, legacyPassword)
+			require.NoError(t, err)
+			dir := t.TempDir()
+			path, restored := filepath.Join(dir, "old"), filepath.Join(dir, "restored")
+			require.NoError(t, os.WriteFile(path, legacy, 0600))
+			cmd := pqcKeyCommand()
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+			cmd.SetIn(strings.NewReader(strings.Join([]string{legacyPassword, newPassword, newPassword, ""}, "\n")))
+			cmd.SetArgs([]string{"restore", path, restored, id.Owner, id.Role, "--expect-key-sha256", pqcclient.PublicKeySHA256(pub), "--chain-id", id.ChainID, "--network-id-base64", base64.StdEncoding.EncodeToString(id.NetworkID)})
+			require.NoError(t, cmd.Execute())
+			raw, err := os.ReadFile(restored)
+			require.NoError(t, err)
+			var file map[string]any
+			require.NoError(t, json.Unmarshal(raw, &file))
+			require.Equal(t, float64(7), file["v"])
+			require.Contains(t, file, "peer_sha256")
+			require.Nil(t, file["peer_sha256"])
+			factor, err := openFactor(raw, newPassword)
+			require.NoError(t, err)
+			defer factor.close()
+			require.Equal(t, id, factor.identity)
+			require.Equal(t, material, factor.material)
+			previous, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.True(t, bytes.Equal(previous, legacy))
+		})
+	}
 }
 
 func TestSignerFactorNewPassword(t *testing.T) {
@@ -364,5 +400,20 @@ func TestPQCKeyPasswordAndPlaintextMigration(t *testing.T) {
 				require.ErrorContains(t, err, "fingerprint")
 			})
 		}
+	}
+}
+
+func TestPQCNewPasswordLineEndings(t *testing.T) {
+	const good = "Example phrase-测试4!"
+	for _, ending := range []string{"\n", "\r\n", ""} {
+		pass, err := readNewPassword("", bufio.NewReader(strings.NewReader(good+ending)))
+		require.NoError(t, err)
+		require.Equal(t, good, pass)
+	}
+	for _, pass := range []string{" " + good, good + " ", good + "\t", "\u00a0" + good, good + "\uFEFF"} {
+		cmd := pqcKeyCommand()
+		cmd.SetIn(strings.NewReader(pass + "\n" + pass + "\n"))
+		_, err := newFactorPassword(cmd)
+		require.ErrorContains(t, err, "surrounding whitespace")
 	}
 }

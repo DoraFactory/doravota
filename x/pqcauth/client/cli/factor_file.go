@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/cipher"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 
@@ -70,33 +69,12 @@ func factorCipher(password string, salt []byte) (cipher.AEAD, error) {
 	return chacha20poly1305.NewX(key)
 }
 
-func sealLegacyFactor(id factorIdentity, material []byte, password string) ([]byte, error) {
-	file := factorFile{Identity: id, Salt: make([]byte, 16), Nonce: make([]byte, chacha20poly1305.NonceSizeX)}
-	if _, err := rand.Read(file.Salt); err != nil {
-		return nil, err
-	}
-	if _, err := rand.Read(file.Nonce); err != nil {
-		return nil, err
-	}
-	aead, err := factorCipher(password, file.Salt)
-	if err != nil {
-		return nil, err
-	}
-	aad, err := json.Marshal(id)
-	if err != nil {
-		return nil, err
-	}
-	file.Ciphertext = aead.Seal(nil, file.Nonce, material, aad)
-	return json.MarshalIndent(file, "", "  ")
-}
-
 type fileFactor struct {
 	identity          factorIdentity
 	algorithm         types.Algorithm
 	material, private []byte
 	peerFingerprint   *string
 	plaintext         bool
-	legacyML          bool
 }
 
 func (f *fileFactor) close() {
@@ -159,7 +137,7 @@ func openFactor(data []byte, password string) (*fileFactor, error) {
 		clear(priv)
 		return nil, errors.New("factor key material does not match stored public key")
 	}
-	return &fileFactor{identity: id, algorithm: algorithm, material: material, private: priv, legacyML: algorithm == types.Algorithm_ALGORITHM_ML_DSA_65}, nil
+	return &fileFactor{identity: id, algorithm: algorithm, material: material, private: priv}, nil
 }
 
 func (f *fileFactor) Algorithm() types.Algorithm { return f.algorithm }

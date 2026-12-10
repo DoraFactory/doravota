@@ -68,7 +68,8 @@ python3 scripts/check-test-results.py "$results/unit.jsonl" \
  TestPostArchiveModuleBoundary
 python3 scripts/check-test-results.py "$results/unit.jsonl" \
  --package github.com/DoraFactory/doravota/x/pqcauth/client/cli \
- TestRegistrationFingerprints TestTransactionSnapshotUsesCommittedAccountHeight \
+ TestPQCNewPasswordLineEndings TestLegacyFactorMigration TestPQCKeyPasswordAndPlaintextMigration \
+ TestWebCryptoSLHFactor TestRegistrationFingerprints TestTransactionSnapshotUsesCommittedAccountHeight \
  TestOfflinePreparationNeedsNoRPC TestBroadcastResponsePreservesCheckTxResult \
  TestRegistrationRejectsIncompatibleBackend \
  TestNewFactorAcknowledgementForExternalOwners \

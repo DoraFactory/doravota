@@ -3,7 +3,7 @@ name: SDK candidate validation
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'release/*', 'patch/*', feature/wasm-readonly-archive, feature/pqcauth-sdk-keyring, fix/v1.0.0-ibc-amino-compat]
+    branches: [main, 'release/*', 'patch/*', feat/pqcauth-slh-dsa-sha2-128s, feature/wasm-readonly-archive, feature/pqcauth-sdk-keyring, fix/v1.0.0-ibc-amino-compat]
   pull_request:
     paths:
       - '**/*.go'
@@ -198,3 +198,45 @@ jobs:
             release/build-info.txt
             release/*.buildinfo.txt
           if-no-files-found: error
+
+  pqc-factor-capacity:
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        algorithm: [ML-DSA-65, SLH-DSA-SHA2-128s]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v4
+        with:
+          name: bridge-linux-amd64
+          path: release
+      - name: Compare hybrid transactions on four validators
+        env:
+          ALGORITHM: ${{ matrix.algorithm }}
+          GOMAXPROCS: 2
+          GOFLAGS: -p=2
+        run: |
+          set -euo pipefail
+          (cd release && sha256sum --check sha256sum.txt)
+          candidate="dorad-$(cat VERSION)-linux-amd64"
+          mkdir -p build/rehearsal-bin
+          tar -xzf "release/${candidate}.tar.gz" -C build/rehearsal-bin
+          go test -c -o build/pqcauth-load.test ./app
+          python3 scripts/rehearse-pqcauth-capacity.py \
+            --binary "build/rehearsal-bin/$candidate" --fixture-binary build/pqcauth-load.test \
+            --kind hybrid --algorithm "$ALGORITHM" --count 128 --signers 7 \
+            --fixture-timeout 1200 --work-dir "build/capacity-$ALGORITHM"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pqcauth-hybrid-${{ matrix.algorithm }}
+          path: build/capacity-${{ matrix.algorithm }}/evidence/
+          if-no-files-found: warn
