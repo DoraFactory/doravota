@@ -103,9 +103,26 @@ func newFactorPassword(cmd *cobra.Command) (string, error) {
 }
 
 func readFactor(cmd *cobra.Command, path string) (*fileFactor, []byte, error) {
-	data, err := readRegularFile(path, maxFactorFileBytes, "encrypted factor")
+	data, err := readRegularFile(path, maxFactorFileBytes, "PQC key")
 	if err != nil {
 		return nil, nil, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		clear(data)
+		return nil, nil, errors.New("invalid PQC key JSON")
+	}
+	if version := string(fields["v"]); version == "5" || version == "6" {
+		if encrypted, _ := cmd.Flags().GetBool(flagEncryptedKeyFile); encrypted {
+			clear(data)
+			return nil, nil, errors.New("expected an encrypted PQC key file")
+		}
+		key, err := openPlainFactor(data, fields)
+		if err != nil {
+			clear(data)
+			return nil, nil, err
+		}
+		return key, data, nil
 	}
 	pass, err := input.GetPassword("Factor password: ", commandReader(cmd))
 	if err != nil {
@@ -116,7 +133,8 @@ func readFactor(cmd *cobra.Command, path string) (*fileFactor, []byte, error) {
 }
 
 func openFactorSigner(cmd *cobra.Command, path string) (pqcclient.PQCSigner, func(), error) {
-	key, _, err := readFactor(cmd, path)
+	key, data, err := readFactor(cmd, path)
+	clear(data)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -130,8 +148,20 @@ func printFactor(cmd *cobra.Command, id factorIdentity) error {
 	}{id, pqcclient.PublicKeySHA256(id.Public)})
 }
 
+func encodeFactorOutput(cmd *cobra.Command, id factorIdentity, material []byte, peer *string, encrypt bool) ([]byte, error) {
+	if !encrypt {
+		cmd.PrintErrln("Saving an unencrypted private key. Keep the file private.")
+		return marshalPlainFactor(id, material, peer)
+	}
+	pass, err := newFactorPassword(cmd)
+	if err != nil {
+		return nil, err
+	}
+	return sealSignerFactor(id, material, pass, peer)
+}
+
 func pqcKeyCommand() *cobra.Command {
-	root := &cobra.Command{Use: "pqc-key", Short: "Manage encrypted PQCAuth signing and recovery keys"}
+	root := &cobra.Command{Use: "pqc-key", Short: "Manage PQCAuth signing and recovery keys"}
 	generate := &cobra.Command{
 		Use: "generate [output-file] [owner] [signing|recovery]", Short: "Generate an independent PQCAuth signing or recovery key for an existing owner address", Args: cobra.ExactArgs(3),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -144,10 +174,6 @@ func pqcKeyCommand() *cobra.Command {
 				return err
 			}
 			ca, err := types.CryptoAlgorithm(algo)
-			if err != nil {
-				return err
-			}
-			pass, err := newFactorPassword(cmd)
 			if err != nil {
 				return err
 			}
@@ -166,7 +192,9 @@ func pqcKeyCommand() *cobra.Command {
 				return err
 			}
 			id.AlgorithmName, id.Public = algorithmName(algo), pub
-			data, err := sealFactor(id, material, pass, nil)
+			encrypt, _ := cmd.Flags().GetBool("encrypt")
+			data, err := encodeFactorOutput(cmd, id, material, nil, encrypt)
+			defer clear(data)
 			if err != nil {
 				return err
 			}
@@ -176,33 +204,37 @@ func pqcKeyCommand() *cobra.Command {
 			return printFactor(cmd, id)
 		},
 	}
+	generate.Flags().Bool("encrypt", false, "Encrypt the output file with a password (default: plaintext Signer backup)")
 	addBindingFlags(generate)
 	addAlgorithmFlag(generate, "algorithm")
 	show := &cobra.Command{Use: "show [file]", Short: "Show verified factor identity, public key and fingerprint", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			key, _, err := readFactor(cmd, args[0])
+			key, raw, err := readFactor(cmd, args[0])
+			defer clear(raw)
 			if err != nil {
 				return err
 			}
 			defer key.close()
 			return printFactor(cmd, key.identity)
 		}}
-	backup := &cobra.Command{Use: "backup [file] [backup-file]", Short: "Verify the factor and save its encrypted backup", Args: cobra.ExactArgs(2),
+	backup := &cobra.Command{Use: "backup [file] [backup-file]", Short: "Verify the key and copy its backup file", Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			key, data, err := readFactor(cmd, args[0])
+			defer clear(data)
 			if err != nil {
 				return err
 			}
 			defer key.close()
 			return writeNewFileAtomic(args[1], data, 0600)
 		}}
-	restore := &cobra.Command{Use: "restore [backup-file] [output-file] [owner] [signing|recovery]", Short: "Verify a backup against a trusted fingerprint and save it under a new password", Args: cobra.ExactArgs(4),
+	restore := &cobra.Command{Use: "restore [backup-file] [output-file] [owner] [signing|recovery]", Short: "Verify a backup against a trusted fingerprint and save a new copy", Args: cobra.ExactArgs(4),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			expected, err := factorBinding(cmd, args[2], args[3])
 			if err != nil {
 				return err
 			}
-			key, _, err := readFactor(cmd, args[0])
+			key, raw, err := readFactor(cmd, args[0])
+			defer clear(raw)
 			if err != nil {
 				return err
 			}
@@ -218,11 +250,24 @@ func pqcKeyCommand() *cobra.Command {
 			if err := pqcclient.ValidateExpectedPublicKey(key.algorithm, pqcclient.PublicKeySHA256(id.Public), digest); err != nil {
 				return err
 			}
-			pass, err := newFactorPassword(cmd)
-			if err != nil {
-				return err
+			encrypt := !key.plaintext
+			if cmd.Flags().Changed("encrypt") {
+				encrypt, _ = cmd.Flags().GetBool("encrypt")
 			}
-			data, err := sealFactor(id, key.material, pass, key.peerFingerprint)
+			var data []byte
+			if key.legacyML && !cmd.Flags().Changed("encrypt") {
+				pass, err := newFactorPassword(cmd)
+				if err != nil {
+					return err
+				}
+				data, err = sealLegacyFactor(id, key.material, pass)
+				if err != nil {
+					return err
+				}
+			} else {
+				data, err = encodeFactorOutput(cmd, id, key.material, key.peerFingerprint, encrypt)
+			}
+			defer clear(data)
 			if err != nil {
 				return err
 			}
@@ -231,6 +276,7 @@ func pqcKeyCommand() *cobra.Command {
 			}
 			return printFactor(cmd, id)
 		}}
+	restore.Flags().Bool("encrypt", false, "Choose output encryption explicitly (default: preserve input protection)")
 	addBindingFlags(restore)
 	restore.Flags().String("expect-key-sha256", "", "Expected public key SHA-256 from a trusted source")
 	_ = restore.MarkFlagRequired("expect-key-sha256")

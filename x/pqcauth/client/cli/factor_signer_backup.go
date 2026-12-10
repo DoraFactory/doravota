@@ -37,19 +37,101 @@ func (v *signerBase64) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
+// Plain backups use Signer's v5 (ML) or v6 (SLH) seed representation.
+type plainSignerBackup struct {
+	Version     int          `json:"v"`
+	Format      string       `json:"format"`
+	Algorithm   int          `json:"algorithm,omitempty"`
+	Owner       string       `json:"owner"`
+	Chain       string       `json:"chain_id"`
+	Network     signerBase64 `json:"network_id"`
+	Role        string       `json:"role"`
+	Fingerprint string       `json:"public_key_sha256"`
+	Peer        *string      `json:"peer_sha256"`
+	Seed        signerBase64 `json:"seed"`
+}
+
+func marshalPlainFactor(id factorIdentity, seed []byte, peer *string) ([]byte, error) {
+	b := plainSignerBackup{Version: 5, Format: id.AlgorithmName + "-plaintext-seed", Owner: id.Owner, Chain: id.ChainID,
+		Network: id.NetworkID, Role: id.Role, Fingerprint: pqcclient.PublicKeySHA256(id.Public), Peer: peer, Seed: seed}
+	switch id.AlgorithmName {
+	case slhName:
+		b.Version, b.Algorithm = 6, 2
+	case mlName:
+	default:
+		return nil, types.ErrUnsupportedAlgorithm
+	}
+	return json.MarshalIndent(b, "", "  ")
+}
+
+func openPlainFactor(data []byte, fields map[string]json.RawMessage) (*fileFactor, error) {
+	var b plainSignerBackup
+	err := json.Unmarshal(data, &b)
+	defer clear(b.Seed)
+	if err != nil {
+		return nil, errors.New("invalid plaintext PQC key")
+	}
+	// Reject mixed plaintext/encrypted files and ambiguous version/algorithm combinations.
+	names := []string{"v", "format", "owner", "chain_id", "network_id", "role", "public_key_sha256", "peer_sha256", "seed"}
+	name := mlName
+	switch {
+	case b.Version == 5 && b.Algorithm == 0:
+	case b.Version == 6 && b.Algorithm == 2:
+		names = append(names, "algorithm")
+		name = slhName
+	default:
+		return nil, types.ErrUnsupportedAlgorithm
+	}
+	if len(fields) != len(names) {
+		return nil, errors.New("unexpected plaintext key fields")
+	}
+	for _, field := range names {
+		if _, ok := fields[field]; !ok {
+			return nil, errors.New("missing plaintext key field")
+		}
+	}
+	id := factorIdentity{Format: factorFormat, AlgorithmName: name, Owner: b.Owner, Role: b.Role, ChainID: b.Chain, NetworkID: b.Network}
+	if err := id.validateBinding(); err != nil {
+		return nil, err
+	}
+	alg, err := parseAlgorithm(name)
+	if err != nil {
+		return nil, err
+	}
+	size, err := keyMaterialSize(alg)
+	if err != nil {
+		return nil, err
+	}
+	if b.Format != name+"-plaintext-seed" || len(b.Seed) != size || !signerFingerprint(b.Fingerprint) ||
+		(b.Peer != nil && (!signerFingerprint(*b.Peer) || *b.Peer == b.Fingerprint)) {
+		return nil, errors.New("invalid plaintext PQC key metadata")
+	}
+	ca, err := types.CryptoAlgorithm(alg)
+	if err != nil {
+		return nil, err
+	}
+	pub, priv, err := pqccrypto.GenerateKey(ca, bytes.NewReader(b.Seed))
+	if err != nil || pqcclient.PublicKeySHA256(pub) != b.Fingerprint {
+		clear(priv)
+		return nil, errors.New("PQC key fingerprint mismatch")
+	}
+	id.Public = pub
+	return &fileFactor{identity: id, algorithm: alg, material: bytes.Clone(b.Seed), private: priv, peerFingerprint: b.Peer, plaintext: true}, nil
+}
+
 type signerFactorBackup struct {
-	Version           int          `json:"v"`
-	Chain             string       `json:"chain_id"`
-	Network           string       `json:"network_id"`
-	Owner             string       `json:"owner"`
-	Role              string       `json:"role"`
-	PublicFingerprint string       `json:"public_key_sha256"`
-	KDF               string       `json:"kdf"`
-	Algorithm         int          `json:"algorithm"`
-	PeerFingerprint   *string      `json:"peer_sha256"`
-	Salt              signerBase64 `json:"salt"`
-	IV                signerBase64 `json:"iv"`
-	Ciphertext        signerBase64 `json:"ct"`
+	Version           int             `json:"v"`
+	Chain             string          `json:"chain_id"`
+	Network           string          `json:"network_id"`
+	Owner             string          `json:"owner"`
+	Role              string          `json:"role"`
+	PublicFingerprint string          `json:"public_key_sha256"`
+	KDF               string          `json:"kdf"`
+	Algorithm         types.Algorithm `json:"algorithm"`
+	PeerFingerprint   *string         `json:"peer_sha256"`
+	Salt              signerBase64    `json:"salt"`
+	IV                signerBase64    `json:"iv"`
+	Ciphertext        signerBase64    `json:"ct"`
 }
 
 // Signer authenticates the UTF-8 bytes of JSON.stringify on this ordered array.
@@ -108,8 +190,12 @@ func sealSignerFactor(id factorIdentity, material []byte, password string, peer 
 	if !signerBackupPasswordOK(password) {
 		return nil, errors.New("use a 15–128 character factor password with an English letter, digit and symbol, without control characters or surrounding whitespace")
 	}
+	algorithm, err := parseAlgorithm(id.AlgorithmName)
+	if err != nil {
+		return nil, err
+	}
 	b := signerFactorBackup{
-		Version: 7, Algorithm: int(types.Algorithm_ALGORITHM_SLH_DSA_SHA2_128S), KDF: signerBackupKDF,
+		Version: 7, Algorithm: algorithm, KDF: signerBackupKDF,
 		Chain: id.ChainID, Network: base64.StdEncoding.EncodeToString(id.NetworkID),
 		Owner: id.Owner, Role: id.Role, PublicFingerprint: pqcclient.PublicKeySHA256(id.Public),
 		PeerFingerprint: peer, Salt: make([]byte, 16), IV: make([]byte, 12),
@@ -159,21 +245,29 @@ func openSignerFactor(fields map[string]json.RawMessage, password string) (*file
 		return nil, err
 	}
 	var b signerFactorBackup
-	if json.Unmarshal(data, &b) != nil || b.Version != 7 || b.Algorithm != int(types.Algorithm_ALGORITHM_SLH_DSA_SHA2_128S) || b.KDF != signerBackupKDF {
+	if json.Unmarshal(data, &b) != nil || b.Version != 7 || b.KDF != signerBackupKDF {
 		return nil, errors.New("unsupported Signer backup version, algorithm or KDF")
+	}
+	ca, err := types.CryptoAlgorithm(b.Algorithm)
+	if err != nil {
+		return nil, err
+	}
+	size, err := keyMaterialSize(b.Algorithm)
+	if err != nil {
+		return nil, err
 	}
 	network, err := base64.StdEncoding.Strict().DecodeString(b.Network)
 	if err != nil || base64.StdEncoding.EncodeToString(network) != b.Network {
 		return nil, errors.New("invalid Signer backup network ID")
 	}
-	id := factorIdentity{Format: factorFormat, AlgorithmName: slhName, ChainID: b.Chain, NetworkID: network, Owner: b.Owner, Role: b.Role}
+	id := factorIdentity{Format: factorFormat, AlgorithmName: algorithmName(b.Algorithm), ChainID: b.Chain, NetworkID: network, Owner: b.Owner, Role: b.Role}
 	if err := id.validateBinding(); err != nil {
 		return nil, err
 	}
 	if !signerFingerprint(b.PublicFingerprint) || b.PeerFingerprint != nil && (!signerFingerprint(*b.PeerFingerprint) || *b.PeerFingerprint == b.PublicFingerprint) {
 		return nil, errors.New("invalid Signer backup key fingerprint")
 	}
-	if len(b.Salt) != 16 || len(b.IV) != 12 || len(b.Ciphertext) != 48+16 {
+	if len(b.Salt) != 16 || len(b.IV) != 12 || len(b.Ciphertext) != size+16 {
 		return nil, errors.New("invalid encrypted Signer backup lengths")
 	}
 	aad, err := b.aad()
@@ -188,12 +282,12 @@ func openSignerFactor(fields map[string]json.RawMessage, password string) (*file
 	if err != nil {
 		return nil, errors.New("incorrect password or damaged factor file")
 	}
-	pub, priv, err := pqccrypto.GenerateKey(pqccrypto.AlgorithmSLHDSASHA2128s, bytes.NewReader(material))
+	pub, priv, err := pqccrypto.GenerateKey(ca, bytes.NewReader(material))
 	if err != nil || pqcclient.PublicKeySHA256(pub) != b.PublicFingerprint {
 		clear(material)
 		clear(priv)
 		return nil, errors.New("factor key material does not match stored public key fingerprint")
 	}
 	id.Public = pub
-	return &fileFactor{identity: id, algorithm: types.Algorithm_ALGORITHM_SLH_DSA_SHA2_128S, material: material, private: priv, peerFingerprint: b.PeerFingerprint}, nil
+	return &fileFactor{identity: id, algorithm: b.Algorithm, material: material, private: priv, peerFingerprint: b.PeerFingerprint}, nil
 }

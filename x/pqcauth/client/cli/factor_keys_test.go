@@ -40,7 +40,7 @@ func TestFactorKeyCommands(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			file, backup, restored := filepath.Join(dir, "key"), filepath.Join(dir, "backup"), filepath.Join(dir, "restored")
-			output, err := run(password+password, append([]string{"generate", file, owner, "signing", "--algorithm", name}, binding...)...)
+			output, err := run(password+password, append([]string{"generate", file, owner, "signing", "--algorithm", name, "--encrypt"}, binding...)...)
 			require.NoError(t, err)
 			var public encodedKeyOutput
 			require.NoError(t, json.Unmarshal(output, &public))
@@ -99,15 +99,10 @@ func TestFactorKeyCommands(t *testing.T) {
 			require.Error(t, err)
 			var record map[string]any
 			require.NoError(t, json.Unmarshal(raw, &record))
-			if name == slhName {
-				require.Equal(t, float64(7), record["v"])
-				require.Contains(t, record, "peer_sha256")
-				require.Nil(t, record["peer_sha256"])
-				record["role"] = "recovery"
-			} else {
-				require.NotContains(t, record, "v")
-				record["identity"].(map[string]any)["role"] = "recovery"
-			}
+			require.Equal(t, float64(7), record["v"])
+			require.Contains(t, record, "peer_sha256")
+			require.Nil(t, record["peer_sha256"])
+			record["role"] = "recovery"
 			raw, err = json.Marshal(record)
 			require.NoError(t, err)
 			_, err = openFactor(raw, strings.TrimSpace(newPassword))
@@ -179,7 +174,7 @@ func TestWebCryptoSLHFactor(t *testing.T) {
 	require.Equal(t, expected, key.material)
 	require.Equal(t, "202122232425262728292a2b2c2d2e2f990ce6298792b128846a8e4a3a68954c", hex.EncodeToString(key.identity.Public))
 
-	rekeyed, err := sealFactor(key.identity, key.material, password, key.peerFingerprint)
+	rekeyed, err := sealSignerFactor(key.identity, key.material, password, key.peerFingerprint)
 	require.NoError(t, err)
 	reopened, err := openFactor(rekeyed, password)
 	require.NoError(t, err)
@@ -213,7 +208,7 @@ func TestWebCryptoSLHFactor(t *testing.T) {
 	// Even a valid tag must not certify a fingerprint unrelated to the seed.
 	wrongIdentity := key.identity
 	wrongIdentity.Public = bytes.Repeat([]byte{9}, len(key.identity.Public))
-	mismatch, err := sealFactor(wrongIdentity, key.material, password, key.peerFingerprint)
+	mismatch, err := sealSignerFactor(wrongIdentity, key.material, password, key.peerFingerprint)
 	require.NoError(t, err)
 	_, err = openFactor(mismatch, password)
 	require.ErrorContains(t, err, "does not match stored public key")
@@ -257,5 +252,74 @@ func TestSignerFactorNewPassword(t *testing.T) {
 	require.True(t, signerBackupPasswordOK("Portable-测试密钥-7!ab"))
 	for _, p := range []string{"shortA1!", "no symbols in this pass7", "No-digits-in-this-pass!", "123456789012345!", " padded-example-7!", "Portable-example-7!\n", strings.Repeat("x", 130) + "7!"} {
 		require.False(t, signerBackupPasswordOK(p))
+	}
+}
+
+func TestPlainPQCKeyCommands(t *testing.T) {
+	owner := sdk.AccAddress(bytes.Repeat([]byte{7}, 20)).String()
+	binding := []string{"--chain-id", "offline", "--network-id-base64", base64.StdEncoding.EncodeToString(types.NetworkIDForChain("offline"))}
+	run := func(args ...string) ([]byte, error) {
+		cmd := pqcKeyCommand()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetIn(strings.NewReader(""))
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		return out.Bytes(), err
+	}
+	for _, name := range []string{mlName, slhName} {
+		for _, role := range []string{"signing", "recovery"} {
+			t.Run(name+"/"+role, func(t *testing.T) {
+				dir := t.TempDir()
+				path, backup, restored := filepath.Join(dir, "key"), filepath.Join(dir, "copy"), filepath.Join(dir, "restored")
+				args := append([]string{"generate", path, owner, role, "--algorithm", name}, binding...)
+				out, err := run(args...)
+				require.NoError(t, err)
+				_, err = run(args...)
+				require.Error(t, err)
+				raw, err := os.ReadFile(path)
+				require.NoError(t, err)
+				var record plainSignerBackup
+				require.NoError(t, json.Unmarshal(raw, &record))
+				require.NotEmpty(t, record.Seed)
+				require.NotContains(t, string(out), base64.StdEncoding.EncodeToString(record.Seed))
+				if name == mlName {
+					require.Equal(t, 5, record.Version)
+					require.Len(t, record.Seed, 32)
+				} else {
+					require.Equal(t, 6, record.Version)
+					require.Len(t, record.Seed, 48)
+				}
+				stat, err := os.Stat(path)
+				require.NoError(t, err)
+				require.EqualValues(t, 0600, stat.Mode().Perm())
+				after, err := run("show", path)
+				require.NoError(t, err)
+				require.JSONEq(t, string(out), string(after))
+				_, err = run("backup", path, backup)
+				require.NoError(t, err)
+				restore := append([]string{"restore", backup, restored, owner, role, "--expect-key-sha256", record.Fingerprint}, binding...)
+				wrong := append([]string(nil), restore...)
+				wrong[6] = strings.Repeat("0", 64)
+				_, err = run(wrong...)
+				require.Error(t, err)
+				_, err = run(restore...)
+				require.NoError(t, err)
+				copyData, err := os.ReadFile(restored)
+				require.NoError(t, err)
+				require.True(t, bytes.Equal(raw, copyData))
+				cmd := createKeyProofCommand()
+				require.NoError(t, cmd.Flags().Set(flagEncryptedKeyFile, "true"))
+				_, _, err = readFactor(cmd, path)
+				require.ErrorContains(t, err, "expected an encrypted")
+				record.Seed[0] ^= 1
+				damaged, err := json.Marshal(record)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(path, damaged, 0600))
+				_, err = run("show", path)
+				require.ErrorContains(t, err, "fingerprint")
+			})
+		}
 	}
 }

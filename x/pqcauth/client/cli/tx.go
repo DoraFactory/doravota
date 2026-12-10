@@ -356,7 +356,7 @@ func recoverKeyCommand() *cobra.Command {
 		},
 	}
 	addEncryptedKeyFlag(command)
-	command.Flags().String(flagRecoveryKey, "", "Recovery keyring name or, with --encrypted-key-file, the encrypted factor file")
+	command.Flags().String(flagRecoveryKey, "", "Recovery keyring name or, with --pqc-key-file, the PQCAuth key file")
 	command.Flags().String(
 		flagRecoveryPrivateKey,
 		"",
@@ -410,7 +410,7 @@ func cancelRecoveryCommand() *cobra.Command {
 
 func addProtectedTxFlags(command *cobra.Command) {
 	addEncryptedKeyFlag(command)
-	command.Flags().String(flagPQCKey, "", "Signing keyring name or, with --encrypted-key-file, the encrypted factor file")
+	command.Flags().String(flagPQCKey, "", "Signing keyring name or, with --pqc-key-file, the PQCAuth key file")
 	command.Flags().String(flagPQCPrivateKey, "", "Legacy recovery only: raw ML-DSA private-key file; prefer --pqc-key")
 	command.Flags().String(
 		flagPQCSignBundleOutput,

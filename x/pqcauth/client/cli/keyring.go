@@ -57,8 +57,7 @@ func selectedSigner(ctx client.Context, keyName, legacyPath string) (pqcauthclie
 	return nil, func() {}, fmt.Errorf("an ML-DSA keyring key is required")
 }
 func offlineSigner(cmd *cobra.Command, name string) (pqcauthclient.PQCSigner, func(), error) {
-	encrypted, _ := cmd.Flags().GetBool(flagEncryptedKeyFile)
-	if encrypted {
+	if usesPQCKeyFile(cmd) {
 		if legacy, _ := cmd.Flags().GetBool(flagLegacyKeyFile); legacy {
 			return nil, nil, fmt.Errorf("conflicting key file formats")
 		}
@@ -120,22 +119,28 @@ func checkNewFactors(cmd *cobra.Command, ctx client.Context, factors ...newFacto
 }
 
 const flagEncryptedKeyFile = "encrypted-key-file"
+const flagPQCKeyFile = "pqc-key-file"
+
+func usesPQCKeyFile(cmd *cobra.Command) bool {
+	encrypted, _ := cmd.Flags().GetBool(flagEncryptedKeyFile)
+	portable, _ := cmd.Flags().GetBool(flagPQCKeyFile)
+	return encrypted || portable
+}
 
 func addEncryptedKeyFlag(cmd *cobra.Command) {
+	cmd.Flags().Bool(flagPQCKeyFile, false, "Use the supplied PQCAuth key file (plaintext or encrypted)")
 	cmd.Flags().Bool(flagEncryptedKeyFile, false, "Use a password-encrypted PQCAuth factor file as the signing key")
 }
 
 func validateEncryptedSource(cmd *cobra.Command, keyName, legacyPath string) error {
-	encrypted, _ := cmd.Flags().GetBool(flagEncryptedKeyFile)
-	if encrypted && (keyName == "" || legacyPath != "") {
-		return fmt.Errorf("--%s requires a key path via --pqc-key or --recovery-key and cannot use a legacy key file", flagEncryptedKeyFile)
+	if usesPQCKeyFile(cmd) && (keyName == "" || legacyPath != "") {
+		return fmt.Errorf("file signing requires a key path via --pqc-key or --recovery-key and cannot use a legacy key file")
 	}
 	return nil
 }
 
 func commandSigner(cmd *cobra.Command, ctx client.Context, keyName, legacyPath string) (pqcauthclient.PQCSigner, func(), error) {
-	encrypted, _ := cmd.Flags().GetBool(flagEncryptedKeyFile)
-	if encrypted {
+	if usesPQCKeyFile(cmd) {
 		return openFactorSigner(cmd, keyName)
 	}
 	return selectedSigner(ctx, keyName, legacyPath)
