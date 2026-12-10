@@ -187,9 +187,6 @@ func signerBackupPasswordOK(password string) bool {
 }
 
 func sealSignerFactor(id factorIdentity, material []byte, password string, peer *string) ([]byte, error) {
-	if !signerBackupPasswordOK(password) {
-		return nil, errors.New("use a 15–128 character factor password with an English letter, digit and symbol, without control characters or surrounding whitespace")
-	}
 	algorithm, err := parseAlgorithm(id.AlgorithmName)
 	if err != nil {
 		return nil, err

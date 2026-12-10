@@ -40,7 +40,7 @@ func TestFactorKeyCommands(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			file, backup, restored := filepath.Join(dir, "key"), filepath.Join(dir, "backup"), filepath.Join(dir, "restored")
-			output, err := run(password+password, append([]string{"generate", file, owner, "signing", "--algorithm", name, "--encrypt"}, binding...)...)
+			output, err := run(password+password, append([]string{"generate", file, owner, "signing", "--algorithm", name}, binding...)...)
 			require.NoError(t, err)
 			var public encodedKeyOutput
 			require.NoError(t, json.Unmarshal(output, &public))
@@ -255,15 +255,15 @@ func TestSignerFactorNewPassword(t *testing.T) {
 	}
 }
 
-func TestPlainPQCKeyCommands(t *testing.T) {
+func TestPQCKeyPasswordAndPlaintextMigration(t *testing.T) {
 	owner := sdk.AccAddress(bytes.Repeat([]byte{7}, 20)).String()
 	binding := []string{"--chain-id", "offline", "--network-id-base64", base64.StdEncoding.EncodeToString(types.NetworkIDForChain("offline"))}
-	run := func(args ...string) ([]byte, error) {
+	run := func(stdin string, args ...string) ([]byte, error) {
 		cmd := pqcKeyCommand()
 		var out bytes.Buffer
 		cmd.SetOut(&out)
 		cmd.SetErr(&bytes.Buffer{})
-		cmd.SetIn(strings.NewReader(""))
+		cmd.SetIn(strings.NewReader(stdin))
 		cmd.SetArgs(args)
 		err := cmd.Execute()
 		return out.Bytes(), err
@@ -274,11 +274,35 @@ func TestPlainPQCKeyCommands(t *testing.T) {
 				dir := t.TempDir()
 				path, backup, restored := filepath.Join(dir, "key"), filepath.Join(dir, "copy"), filepath.Join(dir, "restored")
 				args := append([]string{"generate", path, owner, role, "--algorithm", name}, binding...)
-				out, err := run(args...)
-				require.NoError(t, err)
-				_, err = run(args...)
+				const password = "Portable-test-key-7!\n"
+				for _, input := range []string{"", "12345678\n12345678\n", password + "not matching\n"} {
+					_, err := run(input, args...)
+					require.Error(t, err)
+					require.NoFileExists(t, path)
+				}
+				_, err := run(password+password, append(args, "--encrypt=false")...)
 				require.Error(t, err)
-				raw, err := os.ReadFile(path)
+				require.NoFileExists(t, path)
+				out, err := run(password+password, args...)
+				require.NoError(t, err)
+				_, err = run(password+password, args...)
+				require.Error(t, err)
+				rawKey, err := os.ReadFile(path)
+				require.NoError(t, err)
+				var file map[string]any
+				require.NoError(t, json.Unmarshal(rawKey, &file))
+				require.Equal(t, float64(7), file["v"])
+				require.NotEmpty(t, file["ct"])
+				require.NotContains(t, file, "seed")
+				var public encodedKeyOutput
+				require.NoError(t, json.Unmarshal(out, &public))
+				export := append([]string{"restore", path, backup, owner, role, "--expect-key-sha256", public.PublicKeySHA256, "--encrypt=false"}, binding...)
+				_, err = run("wrong password\n", export...)
+				require.Error(t, err)
+				require.NoFileExists(t, backup)
+				_, err = run(password, export...)
+				require.NoError(t, err)
+				raw, err := os.ReadFile(backup)
 				require.NoError(t, err)
 				var record plainSignerBackup
 				require.NoError(t, json.Unmarshal(raw, &record))
@@ -291,33 +315,52 @@ func TestPlainPQCKeyCommands(t *testing.T) {
 					require.Equal(t, 6, record.Version)
 					require.Len(t, record.Seed, 48)
 				}
-				stat, err := os.Stat(path)
+				stat, err := os.Stat(backup)
 				require.NoError(t, err)
 				require.EqualValues(t, 0600, stat.Mode().Perm())
-				after, err := run("show", path)
+				after, err := run("", "show", backup)
 				require.NoError(t, err)
 				require.JSONEq(t, string(out), string(after))
-				_, err = run("backup", path, backup)
-				require.NoError(t, err)
+				_, err = run("", "backup", backup, restored)
+				require.Error(t, err)
+				require.NoFileExists(t, restored)
 				restore := append([]string{"restore", backup, restored, owner, role, "--expect-key-sha256", record.Fingerprint}, binding...)
 				wrong := append([]string(nil), restore...)
 				wrong[6] = strings.Repeat("0", 64)
-				_, err = run(wrong...)
+				_, err = run("", wrong...)
 				require.Error(t, err)
-				_, err = run(restore...)
+				_, err = run(password+password, restore...)
 				require.NoError(t, err)
 				copyData, err := os.ReadFile(restored)
 				require.NoError(t, err)
-				require.True(t, bytes.Equal(raw, copyData))
-				cmd := createKeyProofCommand()
-				require.NoError(t, cmd.Flags().Set(flagEncryptedKeyFile, "true"))
-				_, _, err = readFactor(cmd, path)
-				require.ErrorContains(t, err, "expected an encrypted")
+				var encrypted signerFactorBackup
+				require.NoError(t, json.Unmarshal(copyData, &encrypted))
+				require.Equal(t, 7, encrypted.Version)
+				require.NotEmpty(t, encrypted.Ciphertext)
+				for _, flag := range []string{flagEncryptedKeyFile, flagPQCKeyFile} {
+					cmd := createKeyProofCommand()
+					require.NoError(t, cmd.Flags().Set(flag, "true"))
+					cmd.SetIn(strings.NewReader(password))
+					_, _, err := offlineSigner(cmd, backup)
+					require.ErrorContains(t, err, "encrypted PQC key file is required")
+					for _, input := range []string{"", "wrong password\n"} {
+						cmd.SetIn(strings.NewReader(input))
+						_, _, err = offlineSigner(cmd, restored)
+						require.Error(t, err)
+					}
+					cmd.SetIn(strings.NewReader(password))
+					signer, close, err := offlineSigner(cmd, restored)
+					require.NoError(t, err)
+					pub, err := signer.PublicKey(context.Background())
+					require.NoError(t, err)
+					require.Equal(t, record.Fingerprint, pqcclient.PublicKeySHA256(pub))
+					close()
+				}
 				record.Seed[0] ^= 1
 				damaged, err := json.Marshal(record)
 				require.NoError(t, err)
-				require.NoError(t, os.WriteFile(path, damaged, 0600))
-				_, err = run("show", path)
+				require.NoError(t, os.WriteFile(backup, damaged, 0600))
+				_, err = run("", "show", backup)
 				require.ErrorContains(t, err, "fingerprint")
 			})
 		}

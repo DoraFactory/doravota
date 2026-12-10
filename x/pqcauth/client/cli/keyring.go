@@ -128,7 +128,7 @@ func usesPQCKeyFile(cmd *cobra.Command) bool {
 }
 
 func addEncryptedKeyFlag(cmd *cobra.Command) {
-	cmd.Flags().Bool(flagPQCKeyFile, false, "Use the supplied PQCAuth key file (plaintext or encrypted)")
+	cmd.Flags().Bool(flagPQCKeyFile, false, "Unlock the supplied encrypted PQCAuth key file with its password")
 	cmd.Flags().Bool(flagEncryptedKeyFile, false, "Use a password-encrypted PQCAuth factor file as the signing key")
 }
 
