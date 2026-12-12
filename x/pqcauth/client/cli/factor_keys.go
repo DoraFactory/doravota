@@ -125,7 +125,7 @@ func newFactorPassword(cmd *cobra.Command) (string, error) {
 		return "", errors.New("password confirmation does not match")
 	}
 	if !signerBackupPasswordOK(pass) {
-		return "", errors.New("use a 15–128 character PQC key password with an English letter, digit and symbol, without control characters or surrounding whitespace")
+		return "", errors.New("choose an uncommon 15–128 character PQC key password with an English letter, digit and symbol, without control characters or surrounding whitespace")
 	}
 	return pass, nil
 }

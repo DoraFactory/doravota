@@ -301,6 +301,10 @@ func TestLegacyFactorMigration(t *testing.T) {
 
 func TestSignerFactorNewPassword(t *testing.T) {
 	require.True(t, signerBackupPasswordOK("Portable-测试密钥-7!ab"))
+	require.True(t, signerBackupPasswordOK("Password-lake-45!"))
+	for _, p := range []string{"Password123456!", "!123456PASSWORD", "Qwertyuiop12345!", "DoraFactory2026!"} {
+		require.False(t, signerBackupPasswordOK(p))
+	}
 	for _, p := range []string{"shortA1!", "no symbols in this pass7", "No-digits-in-this-pass!", "123456789012345!", " padded-example-7!", "Portable-example-7!\n", strings.Repeat("x", 130) + "7!"} {
 		require.False(t, signerBackupPasswordOK(p))
 	}
@@ -326,7 +330,8 @@ func TestPQCKeyPasswordAndPlaintextMigration(t *testing.T) {
 				path, backup, restored := filepath.Join(dir, "key"), filepath.Join(dir, "copy"), filepath.Join(dir, "restored")
 				args := append([]string{"generate", path, owner, role, "--algorithm", name}, binding...)
 				const password = "Portable-test-key-7!\n"
-				for _, input := range []string{"", "12345678\n12345678\n", password + "not matching\n"} {
+				const common = "Password123456!\n"
+				for _, input := range []string{"", "12345678\n12345678\n", common + common, password + "not matching\n"} {
 					_, err := run(input, args...)
 					require.Error(t, err)
 					require.NoFileExists(t, path)
@@ -380,6 +385,9 @@ func TestPQCKeyPasswordAndPlaintextMigration(t *testing.T) {
 				wrong[6] = strings.Repeat("0", 64)
 				_, err = run("", wrong...)
 				require.Error(t, err)
+				_, err = run(common+common, restore...)
+				require.Error(t, err)
+				require.NoFileExists(t, restored)
 				_, err = run(password+password, restore...)
 				require.NoError(t, err)
 				copyData, err := os.ReadFile(restored)

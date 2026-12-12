@@ -183,6 +183,16 @@ func signerBackupPasswordOK(password string) bool {
 			symbol = true
 		}
 	}
+	// Block common words padded with ASCII digits or punctuation. Compare
+	// only the whole password and keep the original input for encryption.
+	word := strings.TrimFunc(password, func(r rune) bool {
+		return r >= ' ' && r <= '~' && !unicode.IsLetter(r)
+	})
+	switch strings.ToLower(word) {
+	case "password", "passwordpassword", "qwerty", "qwertyuiop", "letmein", "welcome", "admin", "administrator",
+		"iloveyou", "changeme", "abc", "abcdef", "abcdefgh", "dorafactory", "pqcsigner":
+		return false
+	}
 	return letter && digit && symbol
 }
 
