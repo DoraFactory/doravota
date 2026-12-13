@@ -1,5 +1,7 @@
 # IBC-Go Amino compatibility snapshot
 
+Historical v1.0.1–v1.2.0 snapshot. The combined SLH and IBC upgrade uses the unmodified upstream module.
+
 This review snapshot is the exact Go module distribution of
 `github.com/cosmos/ibc-go/v11@v11.0.0-20260929073332-7b1838a13bc4`, the effective
 IBC dependency of Dora Vota `v1.0.0`, with only two patched files:

@@ -1,6 +1,6 @@
 module github.com/DoraFactory/doravota
 
-go 1.26.11
+go 1.26.12
 
 require (
 	cosmossdk.io/api v1.1.0
@@ -20,7 +20,7 @@ require (
 	github.com/cosmos/cosmos-sdk/x/params v0.0.0-00010101000000-000000000000
 	github.com/cosmos/gogoproto v1.7.2
 	github.com/cosmos/iavl v1.2.9
-	github.com/cosmos/ibc-go/v11 v11.2.0
+	github.com/cosmos/ibc-go/v11 v11.3.0
 	github.com/golang/protobuf v1.5.4
 	github.com/gorilla/mux v1.8.1
 	github.com/grpc-ecosystem/grpc-gateway v1.16.0
@@ -32,12 +32,12 @@ require (
 	golang.org/x/crypto v0.59.0
 	golang.org/x/term v0.48.0
 	google.golang.org/genproto/googleapis/api v0.0.0-20260928230214-8a89bd6388cc
-	google.golang.org/grpc v1.84.0
+	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
 )
 
 require (
-	cel.dev/expr v0.25.2 // indirect
+	cel.dev/expr v0.25.3 // indirect
 	cloud.google.com/go v0.123.0 // indirect
 	cloud.google.com/go/auth v0.20.0 // indirect
 	cloud.google.com/go/auth/oauth2adapt v0.2.8 // indirect
@@ -54,7 +54,6 @@ require (
 	github.com/99designs/keyring v1.2.2 // indirect
 	github.com/DataDog/datadog-go v4.8.3+incompatible // indirect
 	github.com/DataDog/zstd v1.5.7 // indirect
-	github.com/GoogleCloudPlatform/opentelemetry-operations-go/detectors/gcp v1.35.0 // indirect
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.56.0 // indirect
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.56.0 // indirect
 	github.com/Microsoft/go-winio v0.6.2 // indirect
@@ -117,9 +116,9 @@ require (
 	github.com/dvsekhvalnov/jose2go v1.8.0 // indirect
 	github.com/ebitengine/purego v0.11.1 // indirect
 	github.com/emicklei/dot v1.11.0 // indirect
-	github.com/envoyproxy/go-control-plane/envoy v1.37.0 // indirect
+	github.com/envoyproxy/go-control-plane/envoy v1.39.1-0.20260819172001-e6e3fd93e4be // indirect
 	github.com/envoyproxy/protoc-gen-validate v1.3.3 // indirect
-	github.com/ethereum/go-ethereum v1.17.5 // indirect
+	github.com/ethereum/go-ethereum v1.17.8 // indirect
 	github.com/fatih/color v1.18.0 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/flynn/noise v1.1.0 // indirect
@@ -342,10 +341,6 @@ replace github.com/shamaton/msgpack/v2 => github.com/shamaton/msgpack/v2 v2.0.0-
 
 // Legacy Wasm parameter declarations and historical governance proposal decoding only.
 replace github.com/cosmos/cosmos-sdk/x/params => ./third_party/cosmos-sdk-x-params-compat
-
-// IBC-Go main at 7b1838a13bc442393253b3b3d995e228a3995855: SDK 0.55 / CometBFT 0.40.
-// Pinned source snapshot plus the Amino false-omission patch; see third_party/IBC-GO-AMINO-COMPAT.md.
-replace github.com/cosmos/ibc-go/v11 => ./third_party/ibc-go
 
 // Match Cosmos SDK: the 2022 LevelDB revision returns nil for stored empty values.
 // Empty IAVL roots must remain distinguishable from missing versions on restart.

@@ -53,7 +53,7 @@ func TestPendingRotationAtSLHUpgrade(t *testing.T) {
 	require.Equal(t, request.VerificationGas, queued.Pending.VerificationGas)
 	// Mirror the absence of the new binary marker on a pre-upgrade store.
 	ctx = c.app.NewNextBlockContext(tmproto.Header{Height: upgradeHeight, ChainID: "policy-test"})
-	ctx.KVStore(c.app.GetKey(upgradetypes.StoreKey)).Delete([]byte("vota/pqcauth/validation/slh-dsa-sha2-128s"))
+	ctx.KVStore(c.app.GetKey(upgradetypes.StoreKey)).Delete([]byte("vota/pqcauth/validation/slh-dsa-sha2-128s/ibc-v11.3.0"))
 	c.app.SimWriteState()
 	c.block(t, nil)
 	ctx = c.app.NewContext(true).WithBlockHeight(upgradeHeight)

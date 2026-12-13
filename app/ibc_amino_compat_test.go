@@ -5,7 +5,6 @@ import (
 	"compress/gzip"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"os"
 	"testing"
@@ -19,6 +18,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	simtestutil "github.com/cosmos/cosmos-sdk/testutil/sims"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
 	signingtypes "github.com/cosmos/cosmos-sdk/types/tx/signing"
 	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
@@ -53,8 +53,8 @@ func TestIBCCompatDescriptorOnlyChange(t *testing.T) {
 	require.NoError(t, err)
 	// Only extension 11110005 (amino.dont_omitempty), boolean true.
 	require.Equal(t, []byte{0xa8, 0xe7, 0xb0, 0x2a, 0x01}, options)
-	field.Options = nil
-	require.True(t, protov2.Equal(before, after), "unexpected protobuf descriptor change beyond dont_omitempty")
+	before.MessageType[0].Field = before.MessageType[0].Field[:9]
+	require.True(t, protov2.Equal(before, after), "unexpected protobuf descriptor change beyond removal of use_aliasing")
 }
 
 // Public deterministic test key only; never use it to hold funds.
@@ -62,7 +62,7 @@ func ibcCompatKey() *secp256k1.PrivKey {
 	return secp256k1.GenPrivKeyFromSecret([]byte("vota-ibc-amino-public-regression-fixture"))
 }
 
-func ibcCompatMsg(alias bool) *transfertypes.MsgTransfer {
+func ibcCompatMsg() *transfertypes.MsgTransfer {
 	key := ibcCompatKey()
 	return &transfertypes.MsgTransfer{
 		SourcePort: "transfer", SourceChannel: "channel-0",
@@ -70,7 +70,6 @@ func ibcCompatMsg(alias bool) *transfertypes.MsgTransfer {
 		Sender:        sdk.AccAddress(key.PubKey().Address()).String(),
 		Receiver:      "osmo1ch6xyn85japqc7vpdwk6jgkmyunlf2dmtzwx70",
 		TimeoutHeight: clienttypes.ZeroHeight(), TimeoutTimestamp: 2000000000000000000,
-		UseAliasing: alias,
 	}
 }
 
@@ -99,28 +98,20 @@ func ibcCompatSignBytes(t *testing.T, cfg client.TxConfig, b client.TxBuilder, m
 // Exercise the actual application's signing configuration, not a replacement encoder.
 func TestIBCCompatAminoEncoding(t *testing.T) {
 	cfg := app.MakeEncodingConfig().TxConfig
-	for _, alias := range []bool{false, true} {
-		t.Run(fmt.Sprint(alias), func(t *testing.T) {
-			msg := ibcCompatMsg(alias)
-			require.NoError(t, msg.ValidateBasic())
-			b := ibcCompatBuilder(t, cfg, signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON, msg)
-			bz := ibcCompatSignBytes(t, cfg, b, signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON, 17)
-			if alias {
-				require.Contains(t, string(bz), `"use_aliasing":true`)
-			} else {
-				require.NotContains(t, string(bz), `use_aliasing`)
-			}
-			// Protobuf round-trip retains the field and its value.
-			raw, err := cfg.TxEncoder()(b.GetTx())
-			require.NoError(t, err)
-			decoded, err := cfg.TxDecoder()(raw)
-			require.NoError(t, err)
-			require.Equal(t, alias, decoded.GetMsgs()[0].(*transfertypes.MsgTransfer).UseAliasing)
-		})
-	}
+	msg := ibcCompatMsg()
+	require.NoError(t, msg.ValidateBasic())
+	const mode = signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON
+	b := ibcCompatBuilder(t, cfg, mode, msg)
+	bz := ibcCompatSignBytes(t, cfg, b, mode, 17)
+	require.NotContains(t, string(bz), "use_aliasing")
+	raw, err := cfg.TxEncoder()(b.GetTx())
+	require.NoError(t, err)
+	decoded, err := cfg.TxDecoder()(raw)
+	require.NoError(t, err)
+	require.Equal(t, msg, decoded.GetMsgs()[0])
 }
 
-// These fixtures are captured against the unmodified v1.0.0 dependency.
+// Compare the retained formats with the historical signing fixtures.
 // IBC_CAPTURE_FIXTURES is an explicit maintainer-only fixture generation mode.
 func TestIBCCompatUnchangedSignBytes(t *testing.T) {
 	cfg := app.MakeEncodingConfig().TxConfig
@@ -131,9 +122,8 @@ func TestIBCCompatUnchangedSignBytes(t *testing.T) {
 		mode signingtypes.SignMode
 		msg  sdk.Msg
 	}{
-		{"direct-false", signingtypes.SignMode_SIGN_MODE_DIRECT, ibcCompatMsg(false)},
-		{"direct-true", signingtypes.SignMode_SIGN_MODE_DIRECT, ibcCompatMsg(true)},
-		{"amino-true", signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON, ibcCompatMsg(true)},
+		{"direct-false", signingtypes.SignMode_SIGN_MODE_DIRECT, ibcCompatMsg()},
+		{"amino-omitted", signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON, ibcCompatMsg()},
 		{"amino-bank", signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON, bank},
 	}
 	for _, tc := range cases {
@@ -161,12 +151,12 @@ func TestIBCCompatCheckTx(t *testing.T) {
 		alias, injectFalse, omitTrue, tamper, wantOK bool
 	}{
 		{"keplr-omitted-false", signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON, false, false, false, false, true},
-		{"amino-explicit-true", signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON, true, false, false, false, true},
+		{"amino-explicit-true", signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON, true, false, false, false, false},
 		{"old-amino-explicit-false-rejected", signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON, false, true, false, false, false},
 		{"true-must-be-signed", signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON, true, false, true, false, false},
-		{"tampered-alias-rejected", signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON, false, false, false, true, false},
+		{"tampered-token-rejected", signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON, false, false, false, true, false},
 		{"direct-false", signingtypes.SignMode_SIGN_MODE_DIRECT, false, false, false, false, true},
-		{"direct-true", signingtypes.SignMode_SIGN_MODE_DIRECT, true, false, false, false, true},
+		{"direct-true", signingtypes.SignMode_SIGN_MODE_DIRECT, true, false, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := policyTestApp(t)
@@ -188,19 +178,19 @@ func TestIBCCompatCheckTx(t *testing.T) {
 			require.NoError(t, err)
 			_, err = a.Commit()
 			require.NoError(t, err)
-			msg := ibcCompatMsg(tc.alias)
+			msg := ibcCompatMsg()
 			cfg := a.TxConfig()
 			b := ibcCompatBuilder(t, cfg, tc.mode, msg)
 			acc := a.AccountKeeper.GetAccount(a.NewContext(true), sender)
 			bz := ibcCompatSignBytes(t, cfg, b, tc.mode, acc.GetAccountNumber())
-			if tc.mode == signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON && (!tc.alias || tc.omitTrue) {
+			if tc.mode == signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON && (tc.injectFalse || (tc.alias && !tc.omitTrue)) {
 				var doc map[string]any
 				require.NoError(t, json.Unmarshal(bz, &doc))
 				value := doc["msgs"].([]any)[0].(map[string]any)["value"].(map[string]any)
 				if tc.injectFalse {
 					value["use_aliasing"] = false
 				} else {
-					delete(value, "use_aliasing")
+					value["use_aliasing"] = true
 				}
 				bz, err = json.Marshal(doc)
 				require.NoError(t, err)
@@ -208,19 +198,43 @@ func TestIBCCompatCheckTx(t *testing.T) {
 			sig, err := key.Sign(bz)
 			require.NoError(t, err)
 			if tc.tamper {
-				msg.UseAliasing = !msg.UseAliasing
+				msg.Token = sdk.NewInt64Coin(sdk.DefaultBondDenom, 8)
 				require.NoError(t, b.SetMsgs(msg))
 			}
 			require.NoError(t, b.SetSignatures(signingtypes.SignatureV2{PubKey: key.PubKey(), Data: &signingtypes.SingleSignatureData{SignMode: tc.mode, Signature: sig}}))
 			raw, err = cfg.TxEncoder()(b.GetTx())
 			require.NoError(t, err)
+			if tc.alias {
+				// Reconstruct field 10 from the old wire format. A valid old signature
+				// must not silently authorize a non-aliased transfer.
+				var tx txtypes.TxRaw
+				require.NoError(t, tx.Unmarshal(raw))
+				var body txtypes.TxBody
+				require.NoError(t, body.Unmarshal(tx.BodyBytes))
+				body.Messages[0].Value = append(body.Messages[0].Value, 0x50, 1)
+				tx.BodyBytes, err = body.Marshal()
+				require.NoError(t, err)
+				if tc.mode == signingtypes.SignMode_SIGN_MODE_DIRECT {
+					doc := txtypes.SignDoc{BodyBytes: tx.BodyBytes, AuthInfoBytes: tx.AuthInfoBytes, ChainId: "policy-test", AccountNumber: acc.GetAccountNumber()}
+					bz, err = doc.Marshal()
+					require.NoError(t, err)
+					tx.Signatures[0], err = key.Sign(bz)
+					require.NoError(t, err)
+				}
+				raw, err = tx.Marshal()
+				require.NoError(t, err)
+				_, err = cfg.TxDecoder()(raw)
+				require.Error(t, err)
+			}
 			result, err := a.CheckTx(&abci.RequestCheckTx{Tx: raw})
 			require.NoError(t, err)
 			if tc.wantOK {
 				require.Zero(t, result.Code, result.Log)
 			} else {
 				require.NotZero(t, result.Code)
-				require.Contains(t, result.Log, "signature verification failed")
+				if !tc.alias {
+					require.Contains(t, result.Log, "signature verification failed")
+				}
 			}
 		})
 	}

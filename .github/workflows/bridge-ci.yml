@@ -3,7 +3,7 @@ name: SDK candidate validation
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'release/*', 'patch/*', feat/pqcauth-slh-dsa-sha2-128s, feature/wasm-readonly-archive, feature/pqcauth-sdk-keyring, fix/v1.0.0-ibc-amino-compat]
+    branches: [main, 'release/*', 'patch/*', feat/pqcauth-slh-dsa-sha2-128s, feat/slhdsa-ibc-go-v11.3.0, feature/wasm-readonly-archive, feature/pqcauth-sdk-keyring, fix/v1.0.0-ibc-amino-compat]
   pull_request:
     paths:
       - '**/*.go'

@@ -131,7 +131,7 @@ func TestPQCValidationUpgradeBoundary(t *testing.T) {
 func TestPQCValidationRequiresMarkerInUpgradeBlock(t *testing.T) {
 	for _, tc := range []struct{ name, marker string }{
 		{app.PQCValidationUpgradeName, "vota/pqcauth/validation/v1.2.0"},
-		{app.PQCSLHUpgradeName, "vota/pqcauth/validation/slh-dsa-sha2-128s"},
+		{app.PQCSLHUpgradeName, "vota/pqcauth/validation/slh-dsa-sha2-128s/ibc-v11.3.0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newPQCChain(t).app
@@ -176,7 +176,7 @@ func TestPQCSLHUpgradeRequiresScheduledHeightAndCalibratedFloor(t *testing.T) {
 	a := newPQCChain(t).app
 	ctx := a.NewNextBlockContext(tmproto.Header{ChainID: "policy-test", Height: 20}).WithHeaderInfo(header.Info{Height: 20})
 	ctx = ctx.WithConsensusParams(a.GetConsensusParams(ctx))
-	ctx.KVStore(a.GetKey(upgradetypes.StoreKey)).Delete([]byte("vota/pqcauth/validation/slh-dsa-sha2-128s"))
+	ctx.KVStore(a.GetKey(upgradetypes.StoreKey)).Delete([]byte("vota/pqcauth/validation/slh-dsa-sha2-128s/ibc-v11.3.0"))
 	before := a.PQCAuthKeeper.GetParams(ctx)
 	require.Zero(t, before.SlhVerificationGasFloor)
 	_, err := a.PreBlocker(ctx, nil)
@@ -202,7 +202,7 @@ func TestPQCSLHUpgradeRequiresScheduledHeightAndCalibratedFloor(t *testing.T) {
 	_, err = a.PreBlocker(limited, nil)
 	require.ErrorContains(t, err, "block max_gas")
 	require.Equal(t, before, a.PQCAuthKeeper.GetParams(limited))
-	require.False(t, limited.KVStore(a.GetKey(upgradetypes.StoreKey)).Has([]byte("vota/pqcauth/validation/slh-dsa-sha2-128s")))
+	require.False(t, limited.KVStore(a.GetKey(upgradetypes.StoreKey)).Has([]byte("vota/pqcauth/validation/slh-dsa-sha2-128s/ibc-v11.3.0")))
 	pending, err := a.UpgradeKeeper.GetUpgradePlan(limited)
 	require.NoError(t, err)
 	require.Equal(t, plan, pending)
@@ -220,7 +220,7 @@ func TestPQCSLHUpgradeRequiresScheduledHeightAndCalibratedFloor(t *testing.T) {
 }
 
 func TestSLHUpgradeRestartBoundary(t *testing.T) {
-	const marker = "vota/pqcauth/validation/slh-dsa-sha2-128s"
+	const marker = "vota/pqcauth/validation/slh-dsa-sha2-128s/ibc-v11.3.0"
 	for _, tc := range []struct {
 		name       string
 		planHeight int64

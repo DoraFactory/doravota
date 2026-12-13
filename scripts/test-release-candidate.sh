@@ -6,7 +6,7 @@ results=${RESULTS_DIR:-build/test-results}
 mkdir -p "$results"
 python3 scripts/test-release-tools.py
 python3 scripts/test-pqcauth-capacity.py
-python3 scripts/verify-ibc-amino-snapshot.py
+python3 scripts/verify-ibc-module.py
 # Go dependency downloads and compiler diagnostics go to stderr, not JSON.
 # Keep the JSON gate strict and retain diagnostics separately for cold-cache CI.
 if ! go test ./... -count=1 -json >"$results/unit.jsonl" 2>"$results/unit.stderr.log"; then
@@ -55,6 +55,9 @@ python3 scripts/check-test-results.py "$results/unit.jsonl" \
  TestPQCValidationReleasePlan TestPQCValidationUpgradeBoundary TestPQCValidationRequiresMarkerInUpgradeBlock TestPQCValidationRequiresInitializedParams \
  TestAminoUpgradeLifecycle \
  TestPQCAuthRequiresV101Activation \
+ TestPinnedIBCCoreMigrationVersion TestIBCChannelMigrationPreservesSequencesAndRejectsRepeat \
+ TestIBCChannelMigrationRejectsBadSourceWithoutWrites TestIBCChannelMigrationRefusesUnsettledAlias TestIBCMixedSequenceExport \
+ TestIBCAndSLHUpgradeBoundary TestPQCSLHUpgradeRequiresScheduledHeightAndCalibratedFloor TestPendingRotationAtSLHUpgrade TestSLHUpgradeRestartBoundary \
  TestIBCCompatDescriptorOnlyChange \
  TestIBCCompatAminoEncoding \
  TestIBCCompatUnchangedSignBytes \

@@ -298,7 +298,7 @@ class Rehearsal:
     def upgrade_registered_account(self):
         source = "v1.2.0" if self.slh_upgrade else "v1.1.1"
         assert self.cli("version").strip() == source
-        target = "pqcauth-slh-dsa-sha2-128s" if self.slh_upgrade else "v1.2.0"
+        target = "pqcauth-slh-ibc-v11.3.0" if self.slh_upgrade else "v1.2.0"
         before = self.policy()
         keys = [self.query("pqcauth", "key", self.addresses["owner"], str(i)) for i in (1, 2)]
         height = self.height() + 50

@@ -6,11 +6,13 @@ import (
 	"fmt"
 
 	aminoUpgrade "github.com/DoraFactory/doravota/app/upgrades/amino"
+	"github.com/DoraFactory/doravota/app/upgrades/ibc113"
 	"github.com/DoraFactory/doravota/app/wasmarchive"
 	pqctypes "github.com/DoraFactory/doravota/x/pqcauth/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
+	ibcexported "github.com/cosmos/ibc-go/v11/modules/core/exported"
 )
 
 // PQCAuthUpgradeName is a candidate plan for a separate post-v1.0.1 upgrade.
@@ -20,8 +22,8 @@ const PQCAuthUpgradeName = "v1.1.0"
 const PQCValidationUpgradeName = "v1.2.0"
 
 // Candidate plan identity, independent of the eventual release tag.
-const PQCSLHUpgradeName = "pqcauth-slh-dsa-sha2-128s"
-const pqcSLHMarker = "vota/pqcauth/validation/slh-dsa-sha2-128s"
+const PQCSLHUpgradeName = "pqcauth-slh-ibc-v11.3.0"
+const pqcSLHMarker = "vota/pqcauth/validation/slh-dsa-sha2-128s/ibc-v11.3.0"
 
 const pqcValidationMarker = "vota/pqcauth/validation/v1.2.0"
 
@@ -78,6 +80,12 @@ func (app *App) registerPQCAuthUpgrade() {
 		}
 		params, err := app.PQCAuthKeeper.GetParams(ctx).WithSLHVerificationGasFloor(pqctypes.MinimumSLHVerificationGas, block.MaxGas, app.AccountKeeper.GetParams(ctx), ctx.KVGasConfig())
 		if err != nil {
+			return nil, err
+		}
+		if from[ibcexported.ModuleName] != 8 || ctx.KVStore(app.keys[upgradetypes.StoreKey]).Has([]byte(pqcSLHMarker)) {
+			return nil, fmt.Errorf("expected pre-upgrade IBC core version 8")
+		}
+		if err := ibc113.MigrateSendSequences(ctx, app.keys[ibcexported.StoreKey], app.IBCKeeper); err != nil {
 			return nil, err
 		}
 		if err := app.PQCAuthKeeper.SetParams(ctx, params); err != nil {

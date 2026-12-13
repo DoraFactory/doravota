@@ -8,12 +8,16 @@ import (
 	"slices"
 
 	tmproto "github.com/cometbft/cometbft/proto/tendermint/types"
+	"github.com/cosmos/cosmos-sdk/codec"
 	servertypes "github.com/cosmos/cosmos-sdk/server/types"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	slashingtypes "github.com/cosmos/cosmos-sdk/x/slashing/types"
 	"github.com/cosmos/cosmos-sdk/x/staking"
 	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
+	ibc "github.com/cosmos/ibc-go/v11/modules/core"
+	channeltypes "github.com/cosmos/ibc-go/v11/modules/core/04-channel/types"
+	ibckeeper "github.com/cosmos/ibc-go/v11/modules/core/keeper"
 )
 
 // ExportAppStateAndValidators exports the state of the application for a genesis
@@ -253,4 +257,27 @@ func (app *App) prepForZeroHeightGenesis(ctx sdk.Context, jailAllowedAddrs []str
 	); err != nil {
 		panic(err)
 	}
+}
+
+// v11.3.0 stops iterating v1 sequences on the first v2 key in the shared
+// nextSequenceSend/ prefix. Preserve both sets in mixed-state exports.
+type ibcExportModule struct {
+	ibc.AppModule
+	keeper *ibckeeper.Keeper
+}
+
+func (m ibcExportModule) ExportGenesis(ctx sdk.Context, cdc codec.JSONCodec) json.RawMessage {
+	state := ibc.ExportGenesis(ctx, *m.keeper)
+	v1 := &state.ChannelGenesis
+	if len(v1.SendSequences) != len(v1.Channels) {
+		v1.SendSequences = make([]channeltypes.PacketSequence, 0, len(v1.Channels))
+		for _, ch := range v1.Channels {
+			seq, found := m.keeper.ChannelKeeper.GetNextSequenceSend(ctx, ch.PortId, ch.ChannelId)
+			if !found || seq == 0 {
+				panic(fmt.Errorf("missing IBC send sequence for %s/%s", ch.PortId, ch.ChannelId))
+			}
+			v1.SendSequences = append(v1.SendSequences, channeltypes.NewPacketSequence(ch.PortId, ch.ChannelId, seq))
+		}
+	}
+	return cdc.MustMarshalJSON(state)
 }
