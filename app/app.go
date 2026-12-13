@@ -816,8 +816,9 @@ func (app *App) InitChainer(ctx sdk.Context, req *abci.RequestInitChain) (*abci.
 	if err := app.markPQCValidationActive(ctx); err != nil {
 		return nil, err
 	}
-	// Fresh genesis runs this binary's rules. Imported ML-only state keeps
-	// SLH disabled until a coordinated upgrade installs the gas floor.
+	// This marker identifies the current validation rules and IBC layout,
+	// even for ML-only genesis. Only a nonzero calibrated floor enables SLH.
+	// Never rerun the legacy IBC migration on this layout.
 	ctx.KVStore(app.keys[upgradetypes.StoreKey]).Set([]byte(pqcSLHMarker), []byte{1})
 	return response, nil
 }

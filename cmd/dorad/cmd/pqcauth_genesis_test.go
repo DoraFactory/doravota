@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -59,4 +61,45 @@ func TestGenesisValidateSLHCapacityAtCustomHeight(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+func TestInitSLHGenesisOptIn(t *testing.T) {
+	enc := app.MakeEncodingConfig()
+	for _, enable := range []bool{false, true, false} {
+		home := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(home, "config"), 0700))
+		cmd := pqcInitCmd()
+		cmd.SetContext(context.Background())
+		require.NoError(t, client.SetCmdClientContext(cmd, client.Context{}.WithHomeDir(home).WithCodec(enc.Marshaler).WithTxConfig(enc.TxConfig)))
+		if enable {
+			require.NoError(t, cmd.Flags().Set("enable-slh-dsa", "true"))
+		}
+		require.NoError(t, cmd.RunE(cmd, []string{"test"}))
+		gen, err := genutiltypes.AppGenesisFromFile(filepath.Join(home, "config", "genesis.json"))
+		require.NoError(t, err)
+		var state app.GenesisState
+		require.NoError(t, json.Unmarshal(gen.AppState, &state))
+		var warnings bytes.Buffer
+		cmd.SetErr(&warnings)
+		warnMLOnlyGenesis(cmd, state)
+		require.Equal(t, !enable, warnings.Len() > 0)
+		var pqc pqctypes.GenesisState
+		require.NoError(t, enc.Marshaler.UnmarshalJSON(state[pqctypes.ModuleName], &pqc))
+		if enable {
+			require.EqualValues(t, pqctypes.MinimumSLHVerificationGas, pqc.Params.SlhVerificationGasFloor)
+		} else {
+			require.Zero(t, pqc.Params.SlhVerificationGasFloor)
+		}
+		require.Zero(t, pqctypes.DefaultParams().SlhVerificationGasFloor)
+	}
+}
+
+func TestMLOnlyImportNotice(t *testing.T) {
+	state := app.GenesisState{pqctypes.ModuleName: json.RawMessage(`{"params":{}}`)}
+	var warnings bytes.Buffer
+	cmd := pqcInitCmd()
+	cmd.SetErr(&warnings)
+	warnMLOnlyGenesis(cmd, state)
+	require.Contains(t, warnings.String(), "separate coordinated software upgrade")
+	require.JSONEq(t, `{"params":{}}`, string(state[pqctypes.ModuleName]))
 }

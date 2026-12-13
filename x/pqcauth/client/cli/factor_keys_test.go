@@ -429,7 +429,9 @@ func TestPQCKeyPasswordAndPlaintextMigration(t *testing.T) {
 func TestPQCNewPasswordLineEndings(t *testing.T) {
 	const good = "Example phrase-测试4!"
 	for _, ending := range []string{"\n", "\r\n", ""} {
-		pass, err := readFactorPassword("", bufio.NewReader(strings.NewReader(good+ending)))
+		cmd := pqcKeyCommand()
+		cmd.SetIn(bufio.NewReader(strings.NewReader(good + ending)))
+		pass, err := readFactorPassword(cmd, "")
 		require.NoError(t, err)
 		require.Equal(t, good, pass)
 	}
@@ -439,4 +441,19 @@ func TestPQCNewPasswordLineEndings(t *testing.T) {
 		_, err := newFactorPassword(cmd)
 		require.ErrorContains(t, err, "surrounding whitespace")
 	}
+}
+
+func TestInjectedFactorInput(t *testing.T) {
+	cmd := pqcKeyCommand()
+	var prompts bytes.Buffer
+	cmd.SetErr(&prompts)
+	const example = "Example phrase-测试4!"
+	cmd.SetIn(strings.NewReader(example + "\n" + example + "\nnext\n"))
+	got, err := newFactorPassword(cmd)
+	require.NoError(t, err)
+	require.Equal(t, example, got)
+	next, err := readFactorPassword(cmd, "third: ")
+	require.NoError(t, err)
+	require.Equal(t, "next", next)
+	require.Empty(t, prompts.String())
 }

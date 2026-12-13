@@ -83,22 +83,26 @@ func commandReader(cmd *cobra.Command) *bufio.Reader {
 	if buf, ok := cmd.InOrStdin().(*bufio.Reader); ok {
 		return buf
 	}
-	buf := bufio.NewReader(cmd.InOrStdin())
-	cmd.SetIn(buf)
+	in := cmd.InOrStdin()
+	buf := bufio.NewReader(in)
+	// Keep the terminal identifiable for later hidden prompts. Preserve
+	// buffered input across reads on pipes and Cobra-provided streams.
+	if in != os.Stdin || !term.IsTerminal(int(os.Stdin.Fd())) {
+		cmd.SetIn(buf)
+	}
 	return buf
 }
 
 // Preserve the password bytes used by portable backups on both terminals and pipes.
-func readFactorPassword(prompt string, reader *bufio.Reader) (string, error) {
-	fd := int(os.Stdin.Fd())
-	if term.IsTerminal(fd) {
-		fmt.Fprint(os.Stderr, prompt)
-		password, err := term.ReadPassword(fd)
-		fmt.Fprintln(os.Stderr)
+func readFactorPassword(cmd *cobra.Command, prompt string) (string, error) {
+	if in, ok := cmd.InOrStdin().(*os.File); ok && in == os.Stdin && term.IsTerminal(int(in.Fd())) {
+		fmt.Fprint(cmd.ErrOrStderr(), prompt)
+		password, err := term.ReadPassword(int(in.Fd()))
+		fmt.Fprintln(cmd.ErrOrStderr())
 		defer clear(password)
 		return string(password), err
 	}
-	line, err := reader.ReadSlice('\n')
+	line, err := commandReader(cmd).ReadSlice('\n')
 	if errors.Is(err, bufio.ErrBufferFull) {
 		return "", errors.New("PQC key password line is too long")
 	}
@@ -112,12 +116,11 @@ func readFactorPassword(prompt string, reader *bufio.Reader) (string, error) {
 }
 
 func newFactorPassword(cmd *cobra.Command) (string, error) {
-	r := commandReader(cmd)
-	pass, err := readFactorPassword("New PQC key password: ", r)
+	pass, err := readFactorPassword(cmd, "New PQC key password: ")
 	if err != nil {
 		return "", err
 	}
-	again, err := readFactorPassword("Confirm PQC key password: ", r)
+	again, err := readFactorPassword(cmd, "Confirm PQC key password: ")
 	if err != nil {
 		return "", err
 	}
@@ -153,7 +156,7 @@ func readFactor(cmd *cobra.Command, path string, allowPlaintext bool) (*fileFact
 		}
 		return key, data, nil
 	}
-	pass, err := readFactorPassword("PQC key password: ", commandReader(cmd))
+	pass, err := readFactorPassword(cmd, "PQC key password: ")
 	if err != nil {
 		clear(data)
 		return nil, nil, err

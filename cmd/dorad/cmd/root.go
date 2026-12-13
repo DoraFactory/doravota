@@ -137,7 +137,7 @@ func initRootCmd(
 	gentxModule := app.ModuleBasics[genutiltypes.ModuleName].(genutil.AppModuleBasic)
 	validatorAddressCodec := address.Bech32Codec{Bech32Prefix: app.AccountAddressPrefix + "valoper"}
 	rootCmd.AddCommand(
-		genutilcli.InitCmd(app.ModuleBasics, app.DefaultNodeHome),
+		pqcInitCmd(),
 		genutilcli.CollectGenTxsCmd(banktypes.GenesisBalancesIterator{}, app.DefaultNodeHome, gentxModule.GenTxValidator, validatorAddressCodec),
 		genutilcli.GenTxCmd(
 			app.ModuleBasics,
@@ -252,6 +252,9 @@ func withPQCGenesisPreflight(cmd *cobra.Command) *cobra.Command {
 			var state app.GenesisState
 			if err := json.Unmarshal(gen.AppState, &state); err != nil {
 				return err
+			}
+			if *fresh {
+				warnMLOnlyGenesis(cmd, state)
 			}
 			cp := gen.Consensus.Params.ToProto()
 			if err := state.ValidatePQCStartCapacity(client.GetClientContextFromCmd(cmd).Codec, &cp, storetypes.KVGasConfig()); err != nil {

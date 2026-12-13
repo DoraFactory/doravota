@@ -67,11 +67,14 @@ python3 scripts/check-test-results.py "$results/unit.jsonl" \
  TestLegacyWasmStoredProposalDecode \
  TestLegacyWasmVotingProposalEndsWithoutHalting
 python3 scripts/check-test-results.py "$results/unit.jsonl" \
+ --package github.com/DoraFactory/doravota/cmd/dorad/cmd \
+ TestInitSLHGenesisOptIn TestMLOnlyImportNotice TestGenesisValidateSLHCapacityAtCustomHeight
+python3 scripts/check-test-results.py "$results/unit.jsonl" \
  --package github.com/DoraFactory/doravota/app/wasmarchive \
  TestPostArchiveModuleBoundary
 python3 scripts/check-test-results.py "$results/unit.jsonl" \
  --package github.com/DoraFactory/doravota/x/pqcauth/client/cli \
- TestPQCNewPasswordLineEndings TestLegacyFactorMigration TestPQCKeyPasswordAndPlaintextMigration \
+ TestInjectedFactorInput TestPQCNewPasswordLineEndings TestLegacyFactorMigration TestPQCKeyPasswordAndPlaintextMigration \
  TestWebCryptoSLHFactor TestRegistrationFingerprints TestTransactionSnapshotUsesCommittedAccountHeight \
  TestOfflinePreparationNeedsNoRPC TestBroadcastResponsePreservesCheckTxResult \
  TestRegistrationRejectsIncompatibleBackend \

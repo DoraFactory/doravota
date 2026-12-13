@@ -19,6 +19,22 @@ You can run Dora Vota Node on lower-spec hardware for each component, but you ma
 ## Documentation
 For the most up to date documentation please visit [docs.dorafactory.org](https://docs.dorafactory.org/docs/vota)
 
+### SLH-DSA at genesis and on upgrade
+
+A new genesis defaults to ML-DSA only. To opt in to SLH-DSA on **a new chain**, use the following before first startup. Validate the final genesis again after setting the validators and gas parameters.
+
+```sh
+dorad init my-node --chain-id example-1 --default-denom peaka --enable-slh-dsa
+jq -e '.app_state.pqcauth.params.slh_verification_gas_floor == "1800"' ~/.dora/config/genesis.json
+dorad genesis validate --new-chain
+```
+
+For an imported ML-only genesis, agree on the final genesis with all validators before initialization. The import preserves the original settings. To enable SLH at launch, explicitly set the same field to `"1800"` in the agreed genesis and check block capacity. Never edit a live database or reinitialize a running node to change this value.
+
+The initialization marker records the current IBC layout even when the SLH floor is zero. Once initialized on this layout, an ML-only chain needs a separate coordinated software upgrade to activate SLH. Parameter governance cannot change the floor. Do not replay the legacy IBC migration.
+
+The in-place v1.2.0 upgrade uses the combined handler. Before release, set the release version, freeze the binary and check that the governance plan and Cosmovisor upgrade directory both match the handler name `pqcauth-slh-ibc-v11.3.0` exactly.
+
 ### Historical exports across the IBC v11.3.0 upgrade
 
 For `dorad export --height H`, use an offline database copy that retains height
