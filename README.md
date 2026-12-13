@@ -19,6 +19,16 @@ You can run Dora Vota Node on lower-spec hardware for each component, but you ma
 ## Documentation
 For the most up to date documentation please visit [docs.dorafactory.org](https://docs.dorafactory.org/docs/vota)
 
+### Historical exports across the IBC v11.3.0 upgrade
+
+For `dorad export --height H`, use an offline database copy that retains height
+`H` and the binary that wrote that state. Use v1.2.0 for the block immediately
+before `pqcauth-slh-ibc-v11.3.0` and the upgraded binary from the upgrade block
+onward. Both versions report IBC core version 8, but the send sequence keys differ.
+The upgraded binary rejects full and IBC-inclusive exports from earlier heights
+before preparing genesis, including with `--for-zero-height`. Exporting only
+unrelated modules omits IBC state and cannot replace a full export.
+
 ## Contributing
 Anyone who encounters problems while running the Dora Vota node and using the `dorad` binary application can submit a PR to this repository to contribute your code. We warmly welcome valuable feedback from the community developers.
 

@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"testing"
 
 	"cosmossdk.io/core/header"
@@ -119,6 +120,47 @@ func TestIBCChannelMigrationRefusesUnsettledAlias(t *testing.T) {
 	require.ErrorContains(t, ibc113.MigrateSendSequences(ctx, key, a.IBCKeeper), "unsettled")
 	require.True(t, store.Has([]byte("nextSequenceSend//"+id)))
 	require.False(t, store.Has(host.NextSequenceSendKey("transfer", id)))
+}
+
+func TestHistoricalIBCExportRequiresMigratedLayout(t *testing.T) {
+	a := newPQCChain(t).app
+	ctx := a.NewContext(true)
+	upgrades := ctx.KVStore(a.GetKey(upgradetypes.StoreKey))
+	marker := []byte("vota/pqcauth/validation/slh-dsa-sha2-128s/ibc-v11.3.0")
+	upgrades.Delete(marker)
+	key := a.GetKey("ibc")
+	store := ctx.KVStore(key)
+	old := []byte("nextSequenceSend//channel-1")
+	a.IBCKeeper.ChannelKeeper.SetChannel(ctx, "transfer", "channel-1", channeltypes.Channel{State: channeltypes.OPEN})
+	store.Set(old, sdk.Uint64ToBigEndian(73))
+
+	for _, modules := range [][]string{nil, {"ibc"}, {"bank", "ibc"}} {
+		for _, zero := range []bool{false, true} {
+			out, err := a.ExportAppStateAndValidators(zero, nil, modules)
+			require.ErrorContains(t, err, "use the dorad binary matching that height")
+			require.Empty(t, out.AppState)
+		}
+	}
+	_, err := a.ExportAppStateAndValidators(false, nil, []string{"bank"})
+	require.NoError(t, err)
+	require.False(t, upgrades.Has(marker))
+	require.Equal(t, sdk.Uint64ToBigEndian(73), store.Get(old))
+	require.False(t, store.Has(host.NextSequenceSendKey("transfer", "channel-1")))
+
+	// A marker alone must not mask a partially migrated layout.
+	upgrades.Set(marker, []byte{1})
+	_, err = a.ExportAppStateAndValidators(false, nil, []string{"ibc"})
+	require.ErrorContains(t, err, "legacy send sequences remain")
+	upgrades.Delete(marker)
+	require.NoError(t, ibc113.MigrateSendSequences(ctx, key, a.IBCKeeper))
+	upgrades.Set(marker, []byte{1})
+	out, err := a.ExportAppStateAndValidators(false, nil, []string{"ibc"})
+	require.NoError(t, err)
+	var state map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(out.AppState, &state))
+	var gs ibctypes.GenesisState
+	require.NoError(t, a.AppCodec().UnmarshalJSON(state["ibc"], &gs))
+	require.Equal(t, []channeltypes.PacketSequence{channeltypes.NewPacketSequence("transfer", "channel-1", 73)}, gs.ChannelGenesis.SendSequences)
 }
 
 func TestIBCMixedSequenceExport(t *testing.T) {

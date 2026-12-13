@@ -3,10 +3,10 @@ package app
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/DoraFactory/doravota/app/wasmarchive"
 	"log"
 	"slices"
 
+	"github.com/DoraFactory/doravota/app/wasmarchive"
 	tmproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	"github.com/cosmos/cosmos-sdk/codec"
 	servertypes "github.com/cosmos/cosmos-sdk/server/types"
@@ -15,8 +15,11 @@ import (
 	slashingtypes "github.com/cosmos/cosmos-sdk/x/slashing/types"
 	"github.com/cosmos/cosmos-sdk/x/staking"
 	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
+	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 	ibc "github.com/cosmos/ibc-go/v11/modules/core"
 	channeltypes "github.com/cosmos/ibc-go/v11/modules/core/04-channel/types"
+	host "github.com/cosmos/ibc-go/v11/modules/core/24-host"
+	ibcexported "github.com/cosmos/ibc-go/v11/modules/core/exported"
 	ibckeeper "github.com/cosmos/ibc-go/v11/modules/core/keeper"
 )
 
@@ -29,6 +32,21 @@ func (app *App) ExportAppStateAndValidators(
 ) (servertypes.ExportedApp, error) {
 	// as if they could withdraw from the start of the next block
 	ctx := app.NewContextLegacy(true, tmproto.Header{Height: app.LastBlockHeight()})
+
+	// Check the selected height before zero-height preparation or concurrent
+	// SDK genesis workers. Both IBC layouts report consensus version 8.
+	if len(modulesToExport) == 0 || slices.Contains(modulesToExport, ibcexported.ModuleName) {
+		if !ctx.KVStore(app.keys[upgradetypes.StoreKey]).Has([]byte(pqcSLHMarker)) {
+			return servertypes.ExportedApp{}, fmt.Errorf("cannot export IBC at height %d before %s: use the dorad binary matching that height (v1.2.0 immediately before the upgrade)", ctx.BlockHeight(), PQCSLHUpgradeName)
+		}
+		store := ctx.KVStore(app.keys[ibcexported.StoreKey])
+		it := storetypes.KVStorePrefixIterator(store, []byte(host.KeyNextSeqSendPrefix+"//"))
+		legacy := it.Valid()
+		it.Close()
+		if legacy {
+			return servertypes.ExportedApp{}, fmt.Errorf("cannot export IBC at height %d: legacy send sequences remain after %s", ctx.BlockHeight(), PQCSLHUpgradeName)
+		}
+	}
 
 	// We export at last height + 1, because that's the height at which
 	// Tendermint will start InitChain.
