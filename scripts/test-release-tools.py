@@ -65,6 +65,9 @@ class ReleaseToolsTest(unittest.TestCase):
             ("pull_request", "42/merge", "main", False),
             ("pull_request", branch, "", False),
             ("push", branch, "", True),
+            ("push", "feat/slhdsa-ibc-go-v11.3.0", "", True),
+            ("pull_request", "42/merge", "feat/slhdsa-ibc-go-v11.3.0", True),
+            ("pull_request", "feat/slhdsa-ibc-go-v11.3.0", "main", False),
             ("workflow_dispatch", branch, "", True),
             ("push", "main", branch, False),
             ("workflow_dispatch", "main", branch, False),
@@ -104,7 +107,9 @@ class ReleaseToolsTest(unittest.TestCase):
         script = Path(__file__).with_name("build-bridge-release.sh").resolve()
         with tempfile.TemporaryDirectory() as directory:
             Path(directory, "VERSION").write_text("v1.1.0-dev\n")
+            Path(directory, "UPGRADE_PLAN").write_text("../unexpected\n")
             for version, allow, commit, error in [
+                ("v1.1.0-dev", "true", "a" * 40, "Invalid upgrade plan"),
                 ("v1.1.0-dev", "false", "a" * 40, "Release version must match"),
                 ("v1.1.0", "true", "a" * 40, "Release version must match"),
                 ("v1.1.0-dev", "true", "unknown", "Full source commit required"),

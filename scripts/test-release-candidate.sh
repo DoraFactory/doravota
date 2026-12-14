@@ -68,7 +68,7 @@ python3 scripts/check-test-results.py "$results/unit.jsonl" \
  TestLegacyWasmVotingProposalEndsWithoutHalting
 python3 scripts/check-test-results.py "$results/unit.jsonl" \
  --package github.com/DoraFactory/doravota/cmd/dorad/cmd \
- TestInitSLHGenesisOptIn TestMLOnlyImportNotice TestGenesisValidateSLHCapacityAtCustomHeight
+ TestDefaultVersionMatchesReleaseFile TestInitSLHGenesisOptIn TestMLOnlyImportNotice TestGenesisValidateSLHCapacityAtCustomHeight
 python3 scripts/check-test-results.py "$results/unit.jsonl" \
  --package github.com/DoraFactory/doravota/app/wasmarchive \
  TestPostArchiveModuleBoundary

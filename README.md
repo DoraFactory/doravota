@@ -1,8 +1,16 @@
 # Dora Vota
 
-## v1.0.0 candidate
+## v1.3.0-rc.1
 
-`feature/wasm-readonly-archive` is the canonical candidate for the direct 0.5.0 to 1.0.0 upgrade: Cosmos SDK 0.55, retained IBC, and read-only historical Wasm storage without wasmd/wasmvm or contract execution. The release tag and binary version are `v1.0.0`; the governance plan and Cosmovisor directory are also `v1.0.0`. Earlier runtime-preserving 1.0.0 artifacts are superseded. See [upgrade scope and validation requirements](docs/WASM-RETIREMENT.md) before scheduling an upgrade.
+This candidate targets an in-place upgrade from v1.2.0. [VERSION](VERSION) identifies the binary. [UPGRADE_PLAN](UPGRADE_PLAN) identifies the registered upgrade handler. Use the exact plan name `pqcauth-slh-ibc-v11.3.0` in the governance proposal and the Cosmovisor path `cosmovisor/upgrades/pqcauth-slh-ibc-v11.3.0/bin/dorad`. The tag sets no upgrade height.
+
+Build the Linux candidate from a clean checkout of the tag and review the binary hash and plan in `release/build-info.txt`.
+
+```sh
+ALLOW_PRERELEASE=true VERSION=$(cat VERSION) COMMIT_SHA=$(git rev-parse HEAD) bash scripts/build-bridge-release.sh
+```
+
+Before production scheduling, rehearse on a recent copy of the target chain and verify the state and migration checks in the [changelog](CHANGELOG.md). See the [Wasm retirement notes](docs/WASM-RETIREMENT.md) for the historical v1.0.0 migration.
 
 The Dora Vota mainnet is an appchain built exclusively for the Dora community, supporting essential applications such as quadratic voting and MACI (Minimal Anti-collusion Infrastructure) for voting, public good funding, and governance.
 
@@ -32,8 +40,6 @@ dorad genesis validate --new-chain
 For an imported ML-only genesis, agree on the final genesis with all validators before initialization. The import preserves the original settings. To enable SLH at launch, explicitly set the same field to `"1800"` in the agreed genesis and check block capacity. Never edit a live database or reinitialize a running node to change this value.
 
 The initialization marker records the current IBC layout even when the SLH floor is zero. Once initialized on this layout, an ML-only chain needs a separate coordinated software upgrade to activate SLH. Parameter governance cannot change the floor. Do not replay the legacy IBC migration.
-
-The in-place v1.2.0 upgrade uses the combined handler. Before release, set the release version, freeze the binary and check that the governance plan and Cosmovisor upgrade directory both match the handler name `pqcauth-slh-ibc-v11.3.0` exactly.
 
 ### Historical exports across the IBC v11.3.0 upgrade
 

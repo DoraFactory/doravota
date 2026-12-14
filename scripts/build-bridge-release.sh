@@ -12,6 +12,8 @@ fi
 [[ "$VERSION" =~ $version_pattern && "$VERSION" = "$expected_version" ]] || {
  echo "Release version must match VERSION (${expected_version}), including the v prefix" >&2; exit 1
 }
+plan=$(cat UPGRADE_PLAN)
+[[ "$plan" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || { echo 'Invalid upgrade plan' >&2; exit 1; }
 [[ "$(go env GOOS)" = linux ]] || exit 1
 case "$(go env GOARCH)" in amd64) suffix=amd64 ;; arm64) suffix=arm64 ;; *) exit 1 ;; esac
 modules=$(go list -m all)
@@ -73,3 +75,7 @@ if { test "$startup_status" -ne 124 && test "$startup_status" -ne 0; } || \
   exit 1
 fi
 tar -czf "release/${binary}.tar.gz" -C release "$binary"
+# Record the same plan and artifact identity in candidate and release builds.
+goversion=$(go env GOVERSION)
+printf 'version=%s\ncommit=%s\narch=linux/%s\ngo=%s\nupgrade_plan=%s\nbinary_sha256=%s\n' \
+ "$VERSION" "$commit_sha" "$suffix" "${goversion#go}" "$plan" "$(sha256sum "release/$binary" | cut -d' ' -f1)" > release/build-info.txt

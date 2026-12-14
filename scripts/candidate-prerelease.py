@@ -12,7 +12,7 @@ def allow_prerelease(event_name, ref_name, base_ref):
         branch = ref_name
     else:
         return False
-    return branch == "feature/pqcauth-sdk-keyring"
+    return branch in {"feature/pqcauth-sdk-keyring", "feat/slhdsa-ibc-go-v11.3.0"}
 
 
 if __name__ == "__main__":

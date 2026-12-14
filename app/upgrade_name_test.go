@@ -82,16 +82,19 @@ func TestCompletedLegacyUpgradeRemainsRecognized(t *testing.T) {
 	}
 }
 
-// The release version and scheduled activation name must match on both networks.
+// Bind the operator-facing plan to the handler independently of the binary tag.
 func TestPQCValidationReleasePlan(t *testing.T) {
-	raw, err := os.ReadFile("../VERSION")
+	raw, err := os.ReadFile("../UPGRADE_PLAN")
 	require.NoError(t, err)
 	name := strings.TrimSpace(string(raw))
-	require.Equal(t, app.PQCValidationUpgradeName, name)
+	require.Equal(t, "pqcauth-slh-ibc-v11.3.0", app.PQCSLHUpgradeName)
+	require.Equal(t, app.PQCSLHUpgradeName, name)
 	instance := policyTestApp(t)
 	require.False(t, instance.UpgradeKeeper.HasHandler("v1.1.1"))
 	require.True(t, instance.UpgradeKeeper.HasHandler(name))
 	// Historical migration identities must not be renamed to the new candidate.
+	require.Equal(t, "v1.2.0", app.PQCValidationUpgradeName)
+	require.True(t, instance.UpgradeKeeper.HasHandler(app.PQCValidationUpgradeName))
 	require.Equal(t, "v1.0.1", aminoUpgrade.UpgradeName)
 	require.Equal(t, "v1.0.0", sdk055.UpgradeName)
 	require.Equal(t, "v1.0.0", wasmarchive.UpgradeName)

@@ -1,13 +1,13 @@
 # PQCAuth
 
-PQCAuth adds an ML-DSA-65 signing factor to an existing classical account without
+PQCAuth adds a post-quantum signing factor to an existing classical account without
 changing its address, assets or account public key. A protected transaction needs
 both the account signature and a PQC signature in a critical transaction extension.
 The PQC factor is a registered public key, not a second spending account or a new
 multisig address. A separate recovery key can replace the PQC signing factor;
 it cannot recover the classical private key.
 
-This guide describes PQCAuth in Dora Vota `v1.2.0`. Query the target chain for its active policy and parameters.
+This guide describes PQCAuth in Dora Vota `v1.3.0-rc.1`. Query the target chain for its active policy and parameters.
 
 ## Scope and restrictions
 
@@ -56,6 +56,7 @@ These fields cannot be changed by `MsgUpdateParams` after initialization.
 
 | Field | Default | Purpose / validation |
 | --- | --- | --- |
+| `slh_verification_gas_floor` | `0` at fresh genesis | Zero disables SLH. The combined upgrade and new-chain `--enable-slh-dsa` option install a floor of 1,800 gas per SLH verification. |
 | `network_id` | Launch-specific domain | Separates signatures across networks; 16–64 bytes, displayed as base64. Query the chain; do not hardcode the development default. |
 | `governance_safety_delay_blocks` | `17,280` | Delay for stronger enforcement or a price increase; range 2–2,000,000 blocks. |
 | `recovery_delay_blocks` | `107,520` | Waiting period before a recovered signing key activates; effective range 2–2,000,000 blocks. Zero uses the default fallback. |
@@ -68,7 +69,7 @@ At an assumed 5.625 seconds per block, these defaults are approximately 27 hours
 
 | Item | Value / behavior |
 | --- | --- |
-| Algorithm | ML-DSA-65 only |
+| Algorithms | ML-DSA-65 and, when enabled, SLH-DSA-SHA2-128s. Select each role independently. |
 | Operational extension caps | 8 signer entries / 65,536 bytes |
 | Raw-wire pre-decode ceilings | 32 entries / 262,144 bytes, before generated protobuf allocation |
 | Terminal key history | Up to 16 records per role; current/pending keys are pinned separately. Older terminal records are compacted into a hash accumulator. Key IDs are never reused. |
@@ -378,8 +379,7 @@ Check `resulting_params` and query active/pending parameters after execution.
 - The app uses SDK proposal handlers and an enabled block gas meter. NoOp
   ProcessProposal is not full transaction authentication. Gas/byte limits do not
   guarantee fairness or bound all RPC/P2P work; capacity needs target-network tests.
-- Upgrade from `v1.1.1` at the height approved for the `v1.2.0` software upgrade
-  plan. Testnet and mainnet schedule their heights independently. Existing
+- Upgrade from `v1.2.0` using the `pqcauth-slh-ibc-v11.3.0` plan. Testnet and mainnet schedule their heights independently. Existing
   account policies, keys and pending recoveries carry forward.
 - Raw-key compatibility: offline commands accept a file argument with
   `--legacy-key-file`; online commands use `--pqc-private-key-file` or
