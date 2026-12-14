@@ -7,7 +7,7 @@ The PQC factor is a registered public key, not a second spending account or a ne
 multisig address. A separate recovery key can replace the PQC signing factor;
 it cannot recover the classical private key.
 
-This guide describes PQCAuth in Dora Vota `v1.3.0-rc.1`. Query the target chain for its active policy and parameters.
+This guide describes PQCAuth in Dora Vota `v1.3.0`. Query the target chain for its active policy and parameters.
 
 ## Scope and restrictions
 

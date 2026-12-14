@@ -1,8 +1,8 @@
 # CHANGELOG
 
-## [v1.3.0-rc.1]
+## [v1.3.0]
 
-Release candidate for an in-place upgrade from v1.2.0. The governance plan is `pqcauth-slh-ibc-v11.3.0`. Use `cosmovisor/upgrades/pqcauth-slh-ibc-v11.3.0/bin/dorad` for the rehearsal. No production height is scheduled by this tag.
+Release for an in-place upgrade from v1.2.0. The governance plan is `pqcauth-slh-ibc-v11.3.0`. Use `cosmovisor/upgrades/pqcauth-slh-ibc-v11.3.0/bin/dorad` for the upgrade. No production height is scheduled by this tag.
 
 - Enable SLH-DSA-SHA2-128s with a 1,800 gas verification floor. Signing and recovery keys can use different algorithms. Existing ML-DSA-65 keys, policies and pending recoveries carry forward.
 - Use upstream ibc-go v11.3.0 without the experimental `use_aliasing` field. Check the legacy send sequences and outstanding V2 alias commitments before migration. Guard exports of pre-upgrade IBC state.
