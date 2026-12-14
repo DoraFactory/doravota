@@ -82,12 +82,12 @@ func TestCompletedLegacyUpgradeRemainsRecognized(t *testing.T) {
 	}
 }
 
-// Bind the operator-facing plan to the handler independently of the binary tag.
+// Keep the v1.3.0 operator-facing plan in sync with its registered handler.
 func TestPQCValidationReleasePlan(t *testing.T) {
 	raw, err := os.ReadFile("../UPGRADE_PLAN")
 	require.NoError(t, err)
 	name := strings.TrimSpace(string(raw))
-	require.Equal(t, "pqcauth-slh-ibc-v11.3.0", app.PQCSLHUpgradeName)
+	require.Equal(t, "v1.3.0", app.PQCSLHUpgradeName)
 	require.Equal(t, app.PQCSLHUpgradeName, name)
 	instance := policyTestApp(t)
 	require.False(t, instance.UpgradeKeeper.HasHandler("v1.1.1"))

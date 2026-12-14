@@ -2,7 +2,7 @@
 
 ## v1.3.0
 
-This release targets an in-place upgrade from v1.2.0. [VERSION](VERSION) identifies the binary. [UPGRADE_PLAN](UPGRADE_PLAN) identifies the registered upgrade handler. Use the exact plan name `pqcauth-slh-ibc-v11.3.0` in the governance proposal and the Cosmovisor path `cosmovisor/upgrades/pqcauth-slh-ibc-v11.3.0/bin/dorad`. The tag sets no upgrade height.
+This release upgrades v1.2.0 in place. Both [VERSION](VERSION) and [UPGRADE_PLAN](UPGRADE_PLAN) are `v1.3.0`. Use the exact plan name `v1.3.0` in the governance proposal and the Cosmovisor path `cosmovisor/upgrades/v1.3.0/bin/dorad`. The tag sets no upgrade height.
 
 Build the Linux binary from a clean checkout of the tag and review the binary hash and plan in `release/build-info.txt`.
 
@@ -45,7 +45,7 @@ The initialization marker records the current IBC layout even when the SLH floor
 
 For `dorad export --height H`, use an offline database copy that retains height
 `H` and the binary that wrote that state. Use v1.2.0 for the block immediately
-before `pqcauth-slh-ibc-v11.3.0` and the upgraded binary from the upgrade block
+before `v1.3.0` and the upgraded binary from the upgrade block
 onward. Both versions report IBC core version 8, but the send sequence keys differ.
 The upgraded binary rejects full and IBC-inclusive exports from earlier heights
 before preparing genesis, including with `--for-zero-height`. Exporting only

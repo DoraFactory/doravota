@@ -379,7 +379,7 @@ Check `resulting_params` and query active/pending parameters after execution.
 - The app uses SDK proposal handlers and an enabled block gas meter. NoOp
   ProcessProposal is not full transaction authentication. Gas/byte limits do not
   guarantee fairness or bound all RPC/P2P work; capacity needs target-network tests.
-- Upgrade from `v1.2.0` using the `pqcauth-slh-ibc-v11.3.0` plan. Testnet and mainnet schedule their heights independently. Existing
+- Upgrade from `v1.2.0` using the `v1.3.0` plan. Testnet and mainnet schedule their heights independently. Existing
   account policies, keys and pending recoveries carry forward.
 - Raw-key compatibility: offline commands accept a file argument with
   `--legacy-key-file`; online commands use `--pqc-private-key-file` or

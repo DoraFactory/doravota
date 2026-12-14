@@ -21,8 +21,8 @@ const PQCAuthUpgradeName = "v1.1.0"
 
 const PQCValidationUpgradeName = "v1.2.0"
 
-// Candidate plan identity, independent of the eventual release tag.
-const PQCSLHUpgradeName = "pqcauth-slh-ibc-v11.3.0"
+// The v1.3.0 governance plan activates SLH verification and migrates IBC state.
+const PQCSLHUpgradeName = "v1.3.0"
 const pqcSLHMarker = "vota/pqcauth/validation/slh-dsa-sha2-128s/ibc-v11.3.0"
 
 const pqcValidationMarker = "vota/pqcauth/validation/v1.2.0"
