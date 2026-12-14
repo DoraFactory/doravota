@@ -2,6 +2,11 @@ name: Build and push Docker image
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Rebuild an existing stable tag without moving latest
+        required: false
+        type: string
   push:
     branches:
       - main
@@ -26,6 +31,18 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
+      - name: Verify source identity
+        id: source
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$RELEASE_TAG" ]]; then
+            [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            test "$RELEASE_TAG" = "$(cat VERSION)"
+          fi
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
       - name: Set up Docker Buildx
@@ -34,6 +51,12 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
+          tags: |
+            type=ref,event=branch,enable=${{ !inputs.release_tag }}
+            type=ref,event=tag
+            type=raw,value=${{ inputs.release_tag || 'unused' }},enable=${{ inputs.release_tag != '' }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
           images: ghcr.io/${{ github.repository_owner }}/doravota
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Login to GHCR
@@ -48,6 +71,8 @@ jobs:
           context: .
           file: Dockerfile
           push: true
+          build-args: |
+            COMMIT_SHA=${{ steps.source.outputs.commit }}
           labels: ${{ steps.meta.outputs.labels }}
           tags: ${{ steps.meta.outputs.tags }}
           cache-from: type=gha
